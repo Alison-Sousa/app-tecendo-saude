@@ -1,5 +1,5 @@
 // Tecendo Saúde - Service Worker for push notifications + OTA updates
-const CACHE_NAME = 'tecendo-saude-offline-v2';
+const CACHE_NAME = 'tecendo-saude-offline-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -26,9 +26,9 @@ const APP_SHELL = [
   './js/vendor/uuidv4.min.js',
   './img/logo.png',
   './audios/Alerta.mp3',
-  './audios/Gesta%C3%A7%C3%A3o.mp3',
-  './audios/Hipertens%C3%A3o.mp3',
-  './audios/Inf%C3%A2ncia.mp3'
+  './audios/Gestacao.mp3',
+  './audios/Hipertensao.mp3',
+  './audios/Infancia.mp3'
 ];
 
 self.addEventListener('install', (event) => {

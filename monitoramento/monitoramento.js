@@ -132,29 +132,29 @@ criarSupabaseSePossivel(libSupabase);
 // ============================================
 // LIMITES DE RISCO (Ministério da Saúde)
 // ============================================
+// PISO de cada faixa: o valor medido é comparado com >=.
+// Antes as constantes eram nomeadas pelo TETO da faixa e comparadas como piso,
+// o que deslocava a classificação uma banda inteira: 145/95 (hipertensão
+// estágio 1) aparecia como "estável" e 165 (estágio 2) como simples "atenção".
 const LIMITES = {
   PA_SISTOLICA: {
-    OTIMA: 120,      // < 120 = ótima
-    NORMAL: 130,     // 120-129 = normal
-    ELEVADA: 140,    // 130-139 = elevada
-    ALTA: 160,       // 140-159 = hipertensão estágio 1
-    MUITO_ALTA: 180, // 160-179 = hipertensão estágio 2
-    CRITICA: 180     // >= 180 = crise hipertensiva
+    BAIXA: 90,      // < 90 = hipotensão
+    ESTAGIO1: 140,  // 140-159 = hipertensão estágio 1
+    ESTAGIO2: 160,  // 160-179 = hipertensão estágio 2
+    CRISE: 180      // >= 180 = crise hipertensiva
   },
   PA_DIASTOLICA: {
-    OTIMA: 80,
-    NORMAL: 85,
-    ELEVADA: 90,
-    ALTA: 100,
-    MUITO_ALTA: 110,
-    CRITICA: 120
+    BAIXA: 60,      // < 60 = hipotensão
+    ESTAGIO1: 90,   // 90-99 = hipertensão estágio 1
+    ESTAGIO2: 100,  // 100-119 = hipertensão estágio 2
+    CRISE: 120      // >= 120 = crise hipertensiva
   },
   GLICEMIA_JEJUM: {
-    BAIXA: 70,       // < 70 = hipoglicemia
-    NORMAL: 100,     // 70-99 = normal
-    ELEVADA: 126,    // 100-125 = pré-diabetes
-    ALTA: 200,       // 126-199 = diabetes
-    CRITICA: 250     // >= 250 = emergência
+    BAIXA: 70,          // < 70 = hipoglicemia
+    PRE_DIABETES: 100,  // 100-125 = pré-diabetes
+    DIABETES: 126,      // 126-199 = diabetes
+    ALTA: 200,          // 200-249 = diabetes descompensada
+    CRITICA: 250        // >= 250 = emergência
   }
 };
 
@@ -169,6 +169,29 @@ function toMetaNumber(...values) {
   return null;
 }
 
+// Faixa fisiologicamente possível de uma medição domiciliar. Fora dela o valor
+// não é medição: é campo em branco ou erro de digitação.
+// Isso importa porque o app do usuário gravava 0 quando o campo ficava vazio
+// (Number('') === 0), e glicemia 0 caía em "hipoglicemia < 70" = caso crítico
+// num paciente perfeitamente estável. PA 0 caía em "hipotensão".
+// Os limites inferiores são deliberadamente generosos para não esconder
+// emergência real — só descartam o que nenhum aparelho mediria.
+const FAIXA_VITAL = {
+  pa_sistolica: { min: 40, max: 300 },
+  pa_diastolica: { min: 20, max: 200 },
+  glicemia_mg: { min: 10, max: 900 },
+  peso_kg: { min: 0.5, max: 400 }
+};
+
+function vitalValido(campo, valor) {
+  if (valor === null || valor === undefined || valor === '') return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n)) return null;
+  const faixa = FAIXA_VITAL[campo];
+  if (faixa && (n < faixa.min || n > faixa.max)) return null;
+  return n;
+}
+
 function metaPesoForaDaFaixa(peso, metaPeso) {
   const pesoNum = Number(peso);
   const metaNum = Number(metaPeso);
@@ -177,13 +200,22 @@ function metaPesoForaDaFaixa(peso, metaPeso) {
   return Math.abs(pesoNum - metaNum) > tolerancia;
 }
 
+// Limiares de ALERTA do paciente. Só valem os "Valores de Atenção", que o
+// profissional preenche de propósito para isso.
+// As metas do plano de cuidado — "Meta PA Máxima", "Meta Glicemia", "Meta de
+// Peso" da ficha — são objetivos a alcançar, não limiares de alarme. Elas
+// serviam de teto aqui por fallback, então quem tinha meta de PA 140 e media
+// 142, ou meta de glicemia 110 e media 115, aparecia como caso a acompanhar
+// estando perfeitamente controlado.
+// peso_meta segue exposto porque a tela de detalhe o usa para marcar o campo
+// de peso; ele não entra mais na classificação.
 function obterLimitesPaciente(p) {
   return {
-    pa_sis_max: toMetaNumber(p?.meta_pa_sis_max, p?.meta_pa_max),
+    pa_sis_max: toMetaNumber(p?.meta_pa_sis_max),
     pa_sis_min: toMetaNumber(p?.meta_pa_sis_min),
     pa_dia_max: toMetaNumber(p?.meta_pa_dia_max),
     pa_dia_min: toMetaNumber(p?.meta_pa_dia_min),
-    glicemia_max: toMetaNumber(p?.meta_glicemia_max, p?.meta_glicemia),
+    glicemia_max: toMetaNumber(p?.meta_glicemia_max),
     glicemia_min: toMetaNumber(p?.meta_glicemia_min),
     peso_meta: toMetaNumber(p?.meta_peso)
   };
@@ -241,10 +273,10 @@ let _registrosIndex = new Map(); // patient_id -> registros[]
 let _carregandoDados = false;
 
 // Colunas para carregamento rápido da lista (sem campos pesados)
-const PERFIS_COLS_LIST = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,acs_responsavel,equipe_ubs,gestante,gestacao_semanas,tem_filhos,qtd_filhos,filhos_json,hipertensao,diabetes,condicoes,peso_inicial,altura,meta_peso,meta_pa_max,meta_glicemia,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,meta_glicemia_max,meta_glicemia_min,created_by_nome,created_by_cpf,created_by_ubs,created_at,updated_at';
-const PERFIS_COLS_FULL = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,genero,raca,endereco,telefone,escolaridade,profissao,mora_sozinho,mora_companheiro,tem_filhos,qtd_filhos,filhos_json,acs_responsavel,equipe_ubs,hipertensao,tempo_diag_has,diabetes,tempo_diag_dm,gestante,infeccao_urinaria_gestacao,dependencias,tempo_dependencia,condicoes,altura,peso_inicial,peso_atual,peso_primeira_consulta,imc_pre_gestacional,imc_atual,dum,gestacao_semanas,previsao_parto,faz_pre_natal,inicio_pre_natal,data_ultima_consulta_pre_natal,data_parto,peso_bebe,altura_bebe,amamentando,local_nascimento,vacinas_maternidade,teste_pezinho,data_teste_pezinho,consulta_puerperal,data_consulta_puerperal,enxerga_bem,consulta_oftalmo,tempo_consulta_oftalmo,dificuldade_mastigar_falar_engolir,uso_medicacoes,nomes_medicacoes,posologia_dosagem,posologia_horario,data_ultima_prescricao,data_ultima_dispensacao,atividade_fisica,freq_atividade,tipo_atividade,meta_peso,meta_glicemia,meta_pa_min,meta_pa_max,created_by_nome,created_by_ubs,created_by_cpf,created_at,updated_at,meta_glicemia_max,meta_glicemia_min,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min';
-const REGISTROS_COLS_LIGHT = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,peso_kg,gestante,gestacao_semanas,atividade_fisica,status,tipo,created_at,updated_at';
-const REGISTROS_COLS_FULL = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,peso_kg,gestante,gestacao_semanas,atividade_fisica,texto,resposta,resposta_data,replies_json,status,tipo,created_at,updated_at';
+const PERFIS_COLS_LIST = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,acs_responsavel,equipe_ubs,gestante,gestacao_semanas,tem_filhos,qtd_filhos,filhos_json,hipertensao,diabetes,condicoes,peso_inicial,altura,meta_peso,meta_pa_max,meta_glicemia,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,meta_glicemia_max,meta_glicemia_min,created_by_nome,created_by_cpf,created_by_ubs,created_at,updated_at,monitoramento_campos';
+const PERFIS_COLS_FULL = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,genero,raca,endereco,telefone,escolaridade,profissao,mora_sozinho,mora_companheiro,tem_filhos,qtd_filhos,filhos_json,acs_responsavel,equipe_ubs,hipertensao,tempo_diag_has,diabetes,tempo_diag_dm,gestante,infeccao_urinaria_gestacao,dependencias,tempo_dependencia,condicoes,altura,peso_inicial,peso_atual,peso_primeira_consulta,imc_pre_gestacional,imc_atual,dum,gestacao_semanas,previsao_parto,faz_pre_natal,inicio_pre_natal,data_ultima_consulta_pre_natal,data_parto,peso_bebe,altura_bebe,amamentando,local_nascimento,vacinas_maternidade,teste_pezinho,data_teste_pezinho,consulta_puerperal,data_consulta_puerperal,enxerga_bem,consulta_oftalmo,tempo_consulta_oftalmo,dificuldade_mastigar_falar_engolir,uso_medicacoes,nomes_medicacoes,posologia_dosagem,posologia_horario,data_ultima_prescricao,data_ultima_dispensacao,atividade_fisica,freq_atividade,tipo_atividade,meta_peso,meta_glicemia,meta_pa_min,meta_pa_max,created_by_nome,created_by_ubs,created_by_cpf,created_at,updated_at,meta_glicemia_max,meta_glicemia_min,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,monitoramento_campos';
+const REGISTROS_COLS_LIGHT = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,glicemia_jejum,peso_kg,gestante,gestacao_semanas,atividade_fisica,status,tipo,created_at,updated_at';
+const REGISTROS_COLS_FULL = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,glicemia_jejum,peso_kg,gestante,gestacao_semanas,atividade_fisica,texto,resposta,resposta_data,replies_json,status,tipo,created_at,updated_at';
 // Cache de pacientes com dados completos já carregados
 const _fullDataCache = new Set();
 
@@ -260,11 +292,21 @@ function normalizarRepliesJson(reg) {
   return [];
 }
 
+// Marca se a glicemia foi medida em jejum ou após refeição. É só informativo:
+// a triagem continua usando as faixas de jejum, porque definir limiar próprio
+// para pós-refeição é decisão da equipe de saúde, não do código.
+function marcaJejum(valor) {
+  const v = String(valor == null ? '' : valor).trim().toLowerCase();
+  if (v === 'jejum') return ' (jejum)';
+  if (v === 'pos_refeicao' || v === 'pos-refeicao') return ' (pós-refeição)';
+  return '';
+}
+
 function montarTextoPadrao(reg) {
   const partes = [];
   if (reg?.pa_sistolica) partes.push(`PA: ${reg.pa_sistolica}/${reg.pa_diastolica || '-'}`);
   if (reg?.peso_kg) partes.push(`Peso: ${reg.peso_kg}kg`);
-  if (reg?.glicemia_mg) partes.push(`Glicemia: ${reg.glicemia_mg}`);
+  if (reg?.glicemia_mg) partes.push(`Glicemia: ${reg.glicemia_mg}${marcaJejum(reg.glicemia_jejum)}`);
   if (reg?.atividade_fisica) partes.push(`Atividade: ${reg.atividade_fisica}`);
   return partes.join(' | ');
 }
@@ -472,9 +514,18 @@ async function carregarDados(silencioso = false) {
     console.log(`Registros recebidos: ${registrosData.length} em ${Math.round(performance.now() - t0)}ms`);
 
     pacientes = perfisData;
+    // A recarga automática (a cada 5 min) zerava replies_json de todo mundo,
+    // reabrindo a janela em que enviar uma mensagem sobrescrevia a conversa.
+    // Aproveitamos o que já estava carregado até a fase 2 trazer o atualizado.
+    const repliesConhecidas = new Map();
+    for (const r of (registros || [])) {
+      if (r && r.registro_id && Array.isArray(r.replies_json) && r.replies_json.length) {
+        repliesConhecidas.set(r.registro_id, r.replies_json);
+      }
+    }
     registros = registrosData.map(r => ({
       ...r,
-      replies_json: [],
+      replies_json: repliesConhecidas.get(r.registro_id) || [],
       texto: montarTextoPadrao(r)
     }));
 
@@ -567,7 +618,16 @@ async function carregarDadosCompletosBg() {
     const lastCritCount = Number(localStorage.getItem('pro_last_crit_count') || 0);
     if (totalNovas > lastMsgCount) {
       const nPac = pacientesComNovas.size;
-      notifyProfissional('Tecendo Saude - Novas mensagens', nPac + ' usuario(s) enviaram ' + totalNovas + ' nova(s) mensagem(ns).', 'pro_novas_mensagens');
+      // A notificação também separa medição de mensagem: antes anunciava
+      // "novas mensagens" quando o usuário só havia aferido a pressão.
+      const n = contarNovidades(registros);
+      const partes = [];
+      if (n.medicoes) partes.push(n.medicoes + ' novo(s) registro(s)');
+      if (n.mensagens) partes.push(n.mensagens + ' nova(s) mensagem(ns)');
+      const titulo = n.mensagens
+        ? (n.medicoes ? 'Tecendo Saude - Novidades' : 'Tecendo Saude - Novas mensagens')
+        : 'Tecendo Saude - Novos registros';
+      notifyProfissional(titulo, nPac + ' usuario(s): ' + partes.join(' e ') + '.', 'pro_novas_mensagens');
     }
     if (criticos > lastCritCount) {
       notifyProfissional('Tecendo Saude - Alerta', 'Ha ' + criticos + ' paciente(s) em estado critico que precisam de atencao.', 'pro_criticos');
@@ -629,7 +689,14 @@ function classificarPaciente(paciente) {
   // Buscar registros via índice (O(1) lookup em vez de O(n) filter)
   const regsDoPC = _registrosIndex.get(paciente.patient_id) || [];
   const regsOrdenados = regsDoPC.sort((a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0));
-  const temVitais = r => r && (r.pa_sistolica != null || r.pa_diastolica != null || r.glicemia_mg != null || r.peso_kg != null);
+  // Só conta como registro clínico o que tem ao menos uma medição plausível:
+  // um registro gravado com 0 em tudo não deve virar o "último registro".
+  const temVitais = r => !!r && (
+    vitalValido('pa_sistolica', r.pa_sistolica) !== null ||
+    vitalValido('pa_diastolica', r.pa_diastolica) !== null ||
+    vitalValido('glicemia_mg', r.glicemia_mg) !== null ||
+    vitalValido('peso_kg', r.peso_kg) !== null
+  );
   const ultimoRegClinico = regsOrdenados.find(r => r.tipo !== 'cadastro' && temVitais(r))
     || regsOrdenados.find(r => r.tipo !== 'cadastro')
     || regsOrdenados.find(temVitais)
@@ -643,10 +710,12 @@ function classificarPaciente(paciente) {
   if (ultimoReg) {
     // Extrair dados vitais do último registro
     dadosVitais = {
-      pa_sistolica: ultimoReg.pa_sistolica,
-      pa_diastolica: ultimoReg.pa_diastolica,
-      glicemia: ultimoReg.glicemia_mg,
-      peso: ultimoReg.peso_kg,
+      // Valor fora da faixa fisiológica (0 incluso) entra como "não informado".
+      pa_sistolica: vitalValido('pa_sistolica', ultimoReg.pa_sistolica),
+      pa_diastolica: vitalValido('pa_diastolica', ultimoReg.pa_diastolica),
+      glicemia: vitalValido('glicemia_mg', ultimoReg.glicemia_mg),
+      peso: vitalValido('peso_kg', ultimoReg.peso_kg),
+      glicemia_jejum: ultimoReg.glicemia_jejum || null,
       gestante: ultimoReg.gestante,
       gestacao_semanas: ultimoReg.gestacao_semanas,
       atividade_fisica: ultimoReg.atividade_fisica,
@@ -664,16 +733,16 @@ function classificarPaciente(paciente) {
       || (pad != null && limites.pa_dia_min != null && pad < limites.pa_dia_min);
 
     if (pa != null) {
-      if (pa >= LIMITES.PA_SISTOLICA.CRITICA || (pad != null && pad >= LIMITES.PA_DIASTOLICA.CRITICA)) {
+      if (pa >= LIMITES.PA_SISTOLICA.CRISE || (pad != null && pad >= LIMITES.PA_DIASTOLICA.CRISE)) {
         classificacao = 'critico';
         alertas.push('🚨 CRISE HIPERTENSIVA - PA ≥ 180/120 - Encaminhar urgência');
-      } else if (pa >= LIMITES.PA_SISTOLICA.MUITO_ALTA || (pad != null && pad >= LIMITES.PA_DIASTOLICA.MUITO_ALTA)) {
+      } else if (pa >= LIMITES.PA_SISTOLICA.ESTAGIO2 || (pad != null && pad >= LIMITES.PA_DIASTOLICA.ESTAGIO2)) {
         classificacao = 'critico';
         alertas.push('🚨 PA muito alta - Hipertensão estágio 2 - Avaliar medicação');
-      } else if (pa >= LIMITES.PA_SISTOLICA.ALTA || (pad != null && pad >= LIMITES.PA_DIASTOLICA.ALTA)) {
+      } else if (pa >= LIMITES.PA_SISTOLICA.ESTAGIO1 || (pad != null && pad >= LIMITES.PA_DIASTOLICA.ESTAGIO1)) {
         if (classificacao !== 'critico') classificacao = 'atencao';
         alertas.push('⚠️ PA elevada - Hipertensão estágio 1 - Acompanhar');
-      } else if (pa < 90 || (pad != null && pad < 60)) {
+      } else if (pa < LIMITES.PA_SISTOLICA.BAIXA || (pad != null && pad < LIMITES.PA_DIASTOLICA.BAIXA)) {
         if (classificacao !== 'critico') classificacao = 'atencao';
         alertas.push('⚠️ PA baixa - Avaliar hipotensão');
       } else {
@@ -699,8 +768,11 @@ function classificarPaciente(paciente) {
         alertas.push('🚨 HIPOGLICEMIA < 70 - Risco imediato - Orientar alimentação');
       } else if (glic >= LIMITES.GLICEMIA_JEJUM.ALTA) {
         if (classificacao !== 'critico') classificacao = 'atencao';
+        alertas.push('⚠️ Glicemia muito alta (≥ 200) - Ajustar tratamento');
+      } else if (glic >= LIMITES.GLICEMIA_JEJUM.DIABETES) {
+        if (classificacao !== 'critico') classificacao = 'atencao';
         alertas.push('⚠️ Glicemia alta (diabetes) - Ajustar tratamento');
-      } else if (glic >= LIMITES.GLICEMIA_JEJUM.ELEVADA) {
+      } else if (glic >= LIMITES.GLICEMIA_JEJUM.PRE_DIABETES) {
         if (classificacao !== 'critico') classificacao = 'atencao';
         alertas.push('⚠️ Glicemia elevada (pré-diabetes) - Orientar dieta');
       } else {
@@ -715,11 +787,12 @@ function classificarPaciente(paciente) {
       }
     }
 
-    // ===== AVALIAR PESO =====
-    if (dadosVitais.peso != null && metaPesoForaDaFaixa(dadosVitais.peso, limites.peso_meta)) {
-      if (classificacao !== 'critico') classificacao = 'atencao';
-      alertas.push(`⚠️ Peso fora da meta personalizada preenchida (${limites.peso_meta} kg)`);
-    }
+    // ===== PESO =====
+    // Peso não entra mais na triagem. Meta de peso é, por definição, diferente
+    // do peso atual — era isso que a meta existia para mudar. Comparar os dois
+    // com tolerância de 5% deixava em "atenção" praticamente todo paciente com
+    // meta preenchida, mesmo com PA e glicemia ótimas.
+    // A diferença em relação à meta continua visível no painel do paciente.
 
     // ===== AVALIAR GESTANTE =====
     if (normalizarSim(dadosVitais.gestante) || normalizarSim(paciente.gestante)) {
@@ -836,7 +909,7 @@ function popularFiltrosContexto() {
   const equipes = toSorted(pacientes.map(p => String(p.equipe_ubs || '').trim()));
 
   if (regiaoSelect) {
-    regiaoSelect.innerHTML = '<option value="">Região: todas</option>' + regioes.map(r => `<option value="${r}">${r}</option>`).join('');
+    regiaoSelect.innerHTML = '<option value="">Cidade: todas</option>' + regioes.map(r => `<option value="${r}">${r}</option>`).join('');
     regiaoSelect.value = filtroRegiaoAtual;
   }
   if (ubsSelect) {
@@ -942,8 +1015,10 @@ function renderizarListaPacientes() {
 
     const dataUlt = p.dadosVitais?.data ? formatarData(p.dadosVitais.data) : 'Sem registro';
     const dataCadastro = p.created_at ? `Cadastro ${formatarDataCurta(p.created_at)}` : '';
-    const hasNovas = contarNovasMensagens(p.historico || p.ultimoRegistro) > 0;
-    const badgeMsg = hasNovas ? `<span class="msg-badge">✉ Nova mensagem</span>` : '';
+    const novidades = contarNovidades(p.historico || p.ultimoRegistro);
+    const badgeMsg =
+      (novidades.medicoes > 0 ? `<span class="msg-badge">📋 Novo registro</span>` : '') +
+      (novidades.mensagens > 0 ? `<span class="msg-badge">✉ Nova mensagem</span>` : '');
 
     const isGest = normalizarSim(p.dadosVitais?.gestante) || normalizarSim(p.gestante) || (parseInt(p.gestacao_semanas) || 0) > 0;
     const semanasBase = parseInt(p.dadosVitais?.gestacao_semanas || p.gestacao_semanas) || 0;
@@ -1025,6 +1100,31 @@ function contarNovasMensagens(regOrList) {
   return contarPorRegistro(regOrList);
 }
 
+// Registros que são aferição/ficha, e não conversa. O usuário manda mensagem
+// com tipo 'texto' ou 'midia'; todo o resto é medição ou formulário.
+const TIPOS_DE_MEDICAO = ['monitoramento', 'puerpero', 'satisfacao', 'cadastro'];
+
+function ehRegistroDeMedicao(reg) {
+  const t = String(reg && reg.tipo || 'monitoramento').trim().toLowerCase();
+  return TIPOS_DE_MEDICAO.includes(t);
+}
+
+// Separa novidade de medição de novidade de conversa. Antes tudo era anunciado
+// como "Nova mensagem", então uma aferição de pressão aparecia no card como se
+// o usuário tivesse escrito algo.
+function contarNovidades(regOrList) {
+  const lista = Array.isArray(regOrList) ? regOrList : [regOrList];
+  let medicoes = 0;
+  let mensagens = 0;
+  for (const reg of lista) {
+    const n = contarNovasMensagens(reg);
+    if (!n) continue;
+    if (ehRegistroDeMedicao(reg)) medicoes += n;
+    else mensagens += n;
+  }
+  return { medicoes, mensagens, total: medicoes + mensagens };
+}
+
 // ============================================
 // FILTROS
 // ============================================
@@ -1033,7 +1133,31 @@ function setFilter(filter) {
   document.querySelectorAll('.filter-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.filter === filter);
   });
+  atualizarBotaoMaisFiltros();
   renderizarListaPacientes();
+}
+
+// Filtros pontuais ficam recolhidos no celular. Se um deles estiver ativo com o
+// painel fechado, o botão avisa — sem isso o profissional veria a lista
+// filtrada sem enxergar o filtro responsável por aquilo.
+const FILTROS_EXTRAS = ['ubs', 'gestante', 'filhos', 'idoso'];
+
+function atualizarBotaoMaisFiltros() {
+  const btn = document.getElementById('btnMaisFiltros');
+  const extras = document.getElementById('filtrosExtras');
+  if (!btn || !extras) return;
+  const aberto = extras.classList.contains('aberto');
+  const extraAtivo = FILTROS_EXTRAS.indexOf(filtroAtual) !== -1;
+  btn.setAttribute('aria-expanded', aberto ? 'true' : 'false');
+  btn.textContent = (aberto ? '▴' : '▾') + ' Mais filtros' + (!aberto && extraAtivo ? ' (1 ativo)' : '');
+  btn.classList.toggle('active', !aberto && extraAtivo);
+}
+
+function alternarMaisFiltros() {
+  const extras = document.getElementById('filtrosExtras');
+  if (!extras) return;
+  extras.classList.toggle('aberto');
+  atualizarBotaoMaisFiltros();
 }
 
 function filtrarPacientes() {
@@ -1141,7 +1265,14 @@ function showTab(tabName) {
 function renderizarResumo(container) {
   const p = pacienteSelecionado;
   const historico = Array.isArray(p.historico) ? p.historico : [];
-  const temVitais = r => r && (r.pa_sistolica != null || r.pa_diastolica != null || r.glicemia_mg != null || r.peso_kg != null);
+  // Só conta como registro clínico o que tem ao menos uma medição plausível:
+  // um registro gravado com 0 em tudo não deve virar o "último registro".
+  const temVitais = r => !!r && (
+    vitalValido('pa_sistolica', r.pa_sistolica) !== null ||
+    vitalValido('pa_diastolica', r.pa_diastolica) !== null ||
+    vitalValido('glicemia_mg', r.glicemia_mg) !== null ||
+    vitalValido('peso_kg', r.peso_kg) !== null
+  );
   const ultimo = p.ultimoRegistro || historico.find(temVitais) || historico[0] || {};
   const v = { ...(p.dadosVitais || {}) };
   if (v.pa_sistolica == null && ultimo.pa_sistolica != null) v.pa_sistolica = ultimo.pa_sistolica;
@@ -1167,7 +1298,7 @@ function renderizarResumo(container) {
         <div class="vital-value">${v.pa_sistolica ? `${v.pa_sistolica}/${v.pa_diastolica || '-'}` : '-'}</div>
       </div>
       <div class="vital-card ${classGlic}">
-        <div class="vital-label">Glicemia</div>
+        <div class="vital-label">Glicemia${v.glicemia ? marcaJejum(v.glicemia_jejum) : ''}</div>
         <div class="vital-value">${v.glicemia || '-'} ${v.glicemia ? 'mg/dL' : ''}</div>
       </div>
       <div class="vital-card ${classPeso}">
@@ -1304,7 +1435,7 @@ function ativarEdicaoFicha() {
     <div class="section-title">Identificação</div>
     <div class="grid grid-2">
       ${inputCampo('edit_nome', 'Nome completo', p.nome)}
-      ${renderCampo('CPF', p.cpf)}
+      ${campoCorrecaoCpf(p)}
       ${dateCampo('edit_nascimento', 'Nascimento', p.nascimento)}
       ${selectCampo('edit_genero', 'Gênero', p.genero, ['Masculino','Feminino','Outro','Prefiro não informar'])}
       ${selectCampo('edit_raca', 'Raça/Cor', p.raca, ['Branca','Preta','Parda','Amarela','Indígena','Não informada'])}
@@ -1339,6 +1470,7 @@ function ativarEdicaoFicha() {
       ${selectCampo('edit_tempo_diag_dm', 'Tempo diagnóstico - DM', p.tempo_diag_dm, ['Menos de 1 ano','1 a 3 anos','3 a 5 anos','5 a 10 anos','Mais de 10 anos','Não se aplica'])}
       ${selectCampo('edit_dependencias', 'Dependências', p.dependencias, ['Nenhuma','Álcool','Tabaco','Álcool e Tabaco','Outras'])}
       ${selectCampo('edit_tempo_dependencia', 'Tempo de vício', p.tempo_dependencia || p.tempo_vicio, ['Menos de 1 ano','1 a 3 anos','3 a 5 anos','5 a 10 anos','Mais de 10 anos','Não se aplica'])}
+      ${selectCampoCodificado('edit_monitoramento_campos', 'O que o usuário registra no app', p.monitoramento_campos, [['ambos','Pressão e glicemia'],['pa','Somente pressão arterial'],['glicemia','Somente glicemia']], 'Peso e atividade física aparecem sempre.')}
     </div>
     <div class="section-title">Antropometria</div>
     <div class="grid grid-2">
@@ -1452,6 +1584,7 @@ async function salvarEdicaoFicha() {
     tempo_diag_has: get('edit_tempo_diag_has'),
     diabetes: get('edit_diabetes'),
     tempo_diag_dm: get('edit_tempo_diag_dm'),
+    monitoramento_campos: get('edit_monitoramento_campos'),
     dependencias: get('edit_dependencias'),
     tempo_dependencia: get('edit_tempo_dependencia'),
     altura: get('edit_altura'),
@@ -1555,6 +1688,92 @@ function selectCampo(fieldId, label, value, options) {
       ${outroInput}
     </div>
   `;
+}
+
+// Igual ao selectCampo, mas para campos cujo valor gravado difere do rótulo exibido.
+// Recebe pares [valor, rótulo] e sempre mantém uma opção selecionada — nunca grava vazio.
+function selectCampoCodificado(fieldId, label, value, pares, ajuda) {
+  const safeVal = String(value || '').trim().toLowerCase();
+  const casa = pares.some(([v]) => v === safeVal);
+  const optHtml = pares.map(([v, texto], i) => {
+    const sel = (casa && v === safeVal) || (!casa && i === 0) ? 'selected' : '';
+    return `<option value="${escapeHtml(v)}" ${sel}>${escapeHtml(texto)}</option>`;
+  }).join('');
+  const ajudaHtml = ajuda ? `<div class="text-xs text-muted" style="margin-top:4px;">${escapeHtml(ajuda)}</div>` : '';
+  return `
+    <div class="card" style="padding:12px;">
+      <label class="text-xs text-muted" for="${fieldId}">${escapeHtml(label)}</label>
+      <select id="${fieldId}" class="input-box" style="margin-top:4px;">${optHtml}</select>
+      ${ajudaHtml}
+    </div>
+  `;
+}
+
+// Bloco de correção de CPF. Fica fora do "Salvar" geral de propósito: a troca
+// do CPF muda o dado que o próprio usuário usa para entrar no app, então exige
+// confirmação própria e passa por validação e checagem de duplicidade.
+function campoCorrecaoCpf(p) {
+  var atual = mascaraCPF(String((p && p.cpf) || ''));
+  return `
+    <div class="card" style="padding:12px;">
+      <label class="text-xs text-muted" for="edit_cpf_novo">CPF</label>
+      <input id="edit_cpf_novo" class="input-box" style="margin-top:4px;" inputmode="numeric" maxlength="14"
+             value="${escapeHtml(atual)}" oninput="this.value = mascaraCPF(this.value)">
+      <div class="text-xs text-muted" style="margin-top:4px;line-height:1.4;">
+        O usuário entra no app com este CPF. O histórico é preservado.
+        A troca só é aplicada pelo botão abaixo — o "Salvar" da ficha não altera o CPF.
+      </div>
+      <button type="button" id="btnCorrigirCpf" class="btn btn-ghost btn-sm" style="margin-top:8px;"
+              onclick="aplicarCorrecaoCpf()">Corrigir CPF</button>
+    </div>
+  `;
+}
+
+async function aplicarCorrecaoCpf() {
+  var p = pacienteSelecionado;
+  if (!p || !p.patient_id) return;
+  var el = document.getElementById('edit_cpf_novo');
+  if (!el) return;
+  var cpfNovo = String(el.value || '').replace(/\D/g, '');
+  var cpfAtual = String(p.cpf || '').replace(/\D/g, '');
+  if (cpfNovo === cpfAtual) { alert('O CPF informado é igual ao atual.'); return; }
+  if (cpfNovo.length !== 11) { alert('Informe os 11 dígitos do CPF.'); return; }
+
+  var confirmou = confirm(
+    'Corrigir o CPF de ' + (p.nome || 'usuário do SUS') + '?\n\n' +
+    'De:   ' + (mascaraCPF(cpfAtual) || '(vazio)') + '\n' +
+    'Para: ' + mascaraCPF(cpfNovo) + '\n\n' +
+    'O histórico de registros e medicações é preservado.\n' +
+    'A partir de agora a pessoa entra no app com o NOVO CPF — avise-a.'
+  );
+  if (!confirmou) return;
+
+  var btn = document.getElementById('btnCorrigirCpf');
+  if (btn) { btn.disabled = true; btn.textContent = 'Corrigindo...'; }
+  var r = await corrigirCpfUsuarioSus({
+    patient_id: p.patient_id,
+    cpfAtual: cpfAtual,
+    cpfNovo: cpfNovo,
+    admin: profissionalAtual || {}
+  });
+  if (btn) { btn.disabled = false; btn.textContent = 'Corrigir CPF'; }
+
+  if (!r.ok) { alert('Não foi possível corrigir o CPF.\n\n' + r.erro); return; }
+
+  p.cpf = r.cpf;
+  var idx = pacientes.findIndex(function(x) { return x.patient_id === p.patient_id; });
+  if (idx !== -1) pacientes[idx].cpf = r.cpf;
+  alert('CPF corrigido.\n\nO usuário agora entra no app com ' + mascaraCPF(r.cpf) + '.');
+  renderizarListaPacientes();
+  ativarEdicaoFicha();
+}
+
+// Rótulo legível de perfis.monitoramento_campos para exibição na ficha.
+function labelMonitoramentoCampos(valor) {
+  const v = String(valor || '').trim().toLowerCase();
+  if (v === 'pa') return 'Somente pressão arterial';
+  if (v === 'glicemia') return 'Somente glicemia';
+  return 'Pressão e glicemia';
 }
 
 function toggleOutroCampo(fieldId) {
@@ -1778,6 +1997,7 @@ async function abrirFichaCadastral() {
       ${renderCampo('Dependências', p.dependencias)}
       ${renderCampo('Tempo de vício', p.tempo_dependencia || p.tempo_vicio)}
       ${renderCampo('Condições (marcadas)', p.condicoes)}
+      ${renderCampo('O que o usuário registra no app', labelMonitoramentoCampos(p.monitoramento_campos))}
     </div>
 
     <div class="section-title">Antropometria</div>
@@ -2509,7 +2729,7 @@ async function renderizarMensagens(container) {
             <div class="text-[11px] text-slate-400 mt-2">${formatarData(data)}</div>
           </div>
           <div class="text-right">
-            ${temNova ? '<span class="msg-badge">✉ Nova mensagem</span>' : ''}
+            ${temNova ? (ehRegistroDeMedicao(reg) ? '<span class="msg-badge">📋 Novo registro</span>' : '<span class="msg-badge">✉ Nova mensagem</span>') : ''}
             <button class="btn btn-sm btn-primary mt-2" onclick="abrirModalMensagem('${reg.registro_id}')">Abrir chat</button>
           </div>
         </div>
@@ -2611,7 +2831,20 @@ async function enviarMensagem() {
     const profData = sessionStorage.getItem('profissional');
     const prof = profData ? JSON.parse(profData) : {};
 
-    const replies = reg.replies_json || [];
+    // Ler o estado atual do banco antes de anexar. A lista em memória começa
+    // vazia na primeira fase do carregamento e é zerada a cada recarga
+    // automática (5 min); escrever a partir dela apagava a conversa inteira,
+    // inclusive mensagens do usuário que o profissional ainda não tinha visto.
+    const atual = await supabase
+      .from('registros')
+      .select('replies_json')
+      .eq('registro_id', reg.registro_id)
+      .maybeSingle();
+    if (atual.error) {
+      alert('Não foi possível ler a conversa para enviar com segurança. Tente de novo em instantes.');
+      return;
+    }
+    const replies = normalizarRepliesJson(atual.data || {});
     const media = [];
     if (replyAudioBlob) {
       const path = `${reg.registro_id}/pro/audio_${Date.now()}.webm`;
@@ -2978,31 +3211,24 @@ async function salvarValoresPanicoPaciente(patient_id) {
   }
 }
 
+// Classe do selo de um registro individual, pelos "Valores de Atenção" do
+// paciente. Segue as mesmas regras da triagem: metas do plano de cuidado não
+// são limiar de alarme, meta de peso não sinaliza nada, e valor fora da faixa
+// fisiológica (0 incluso) conta como não informado.
 function verificarAlerta(p, registro) {
-  const sistolica = registro.pa_sistolica;
-  const diastolica = registro.pa_diastolica;
-  const glicemia = registro.glicemia_mg;
+  const limites = obterLimitesPaciente(p);
+  const sistolica = vitalValido('pa_sistolica', registro.pa_sistolica);
+  const diastolica = vitalValido('pa_diastolica', registro.pa_diastolica);
+  const glicemia = vitalValido('glicemia_mg', registro.glicemia_mg);
 
-  const maxSist = toMetaNumber(p.meta_pa_sis_max, p.meta_pa_max);
-  const minSist = toMetaNumber(p.meta_pa_sis_min);
-  const maxDia = toMetaNumber(p.meta_pa_dia_max);
-  const minDia = toMetaNumber(p.meta_pa_dia_min);
-  const maxGlic = toMetaNumber(p.meta_glicemia_max, p.meta_glicemia);
-  const minGlic = toMetaNumber(p.meta_glicemia_min);
-  const metaPeso = toMetaNumber(p.meta_peso);
+  const foraDoLimite = (sistolica != null && limites.pa_sis_max != null && sistolica > limites.pa_sis_max)
+    || (sistolica != null && limites.pa_sis_min != null && sistolica < limites.pa_sis_min)
+    || (diastolica != null && limites.pa_dia_max != null && diastolica > limites.pa_dia_max)
+    || (diastolica != null && limites.pa_dia_min != null && diastolica < limites.pa_dia_min)
+    || (glicemia != null && limites.glicemia_max != null && glicemia > limites.glicemia_max)
+    || (glicemia != null && limites.glicemia_min != null && glicemia < limites.glicemia_min);
 
-  const isCritico = (sistolica != null && maxSist != null && sistolica > maxSist)
-    || (sistolica != null && minSist != null && sistolica < minSist)
-    || (diastolica != null && maxDia != null && diastolica > maxDia)
-    || (diastolica != null && minDia != null && diastolica < minDia)
-    || (glicemia != null && maxGlic != null && glicemia > maxGlic)
-    || (glicemia != null && minGlic != null && glicemia < minGlic)
-    || metaPesoForaDaFaixa(registro.peso_kg, metaPeso);
-
-  if (isCritico) {
-    return 'badge-danger';
-  }
-  return 'badge-success';
+  return foraDoLimite ? 'badge-danger' : 'badge-success';
 }
 
 function fecharValoresPanicoModal() {

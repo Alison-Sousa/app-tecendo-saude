@@ -157,6 +157,19 @@
       }
     }
 
+    /* Rótulo curto dos cards existe só no celular (ver media query abaixo). */
+    .rotulo-curto { display: none; }
+    .rotulo-longo { display: inline; }
+
+    /* No desktop os grupos de filtro não existem para o layout: os botões
+       participam direto do flex da .search-bar, exatamente como antes.
+       O recolhimento só entra em cena no celular (ver media query abaixo). */
+    .filtros-principais,
+    .linha-apoio,
+    .filtros-extras { display: contents; }
+
+    .btn-mais-filtros { display: none; }
+
     @media (max-width: 640px) {
       body {
         overflow-x: hidden;
@@ -169,6 +182,47 @@
       .container-fluid {
         padding: 12px !important;
       }
+
+      /* Cards de casos compactos no celular. Antes eram 5 cartões empilhados
+         de ~95px cada, empurrando a lista de nomes para longe; agora cabem
+         em uma única faixa. No desktop seguem no tamanho original. */
+      .dashboard-stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+
+      .dashboard-stats .stat-card {
+        /* flex-basis auto + min-width automatico (min-content): os cards nunca
+           encolhem abaixo do proprio texto, entao nada é cortado e eles
+           quebram para a linha de baixo quando não couberem. */
+        flex: 1 1 auto;
+        padding: 8px 4px;
+        border-left: none;
+        border-top: 3px solid var(--primary);
+        border-radius: 10px;
+        text-align: center;
+      }
+
+      .dashboard-stats .stat-card.danger { border-top-color: var(--danger); }
+      .dashboard-stats .stat-card.warning { border-top-color: var(--warning); }
+      .dashboard-stats .stat-card.success { border-top-color: var(--success); }
+
+      .dashboard-stats .stat-value {
+        font-size: 20px;
+        line-height: 1.15;
+      }
+
+      .dashboard-stats .stat-label {
+        font-size: 10px;
+        line-height: 1.2;
+        margin-top: 2px;
+        white-space: nowrap;
+      }
+
+      .rotulo-longo { display: none; }
+      .rotulo-curto { display: inline; }
 
       .monitor-layout {
         grid-template-columns: 1fr;
@@ -186,6 +240,52 @@
         min-width: 0;
         padding: 10px 14px 10px 40px;
         font-size: 14px;
+      }
+
+      /* No celular os grupos voltam a existir como linhas próprias:
+         os 4 filtros de uso diário ficam visíveis sem rolagem, e os
+         pontuais ficam atrás de "Mais filtros". Antes os 11 botões e
+         2 seletores viravam uma linha inteira cada, ~747px de altura. */
+      .search-bar {
+        gap: 8px;
+      }
+
+      .filtros-principais,
+      .linha-apoio {
+        display: flex;
+        /* Em telas de 320px os 4 chips não cabem numa linha: sem a quebra,
+           o último ficaria cortado pela borda e sem como ser tocado. */
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .filtros-extras {
+        display: none;
+      }
+
+      .filtros-extras.aberto {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .btn-mais-filtros {
+        display: block;
+      }
+
+      .filtros-principais .filter-btn,
+      .linha-apoio .filter-btn,
+      .filtros-extras .filter-btn {
+        width: auto;
+        flex: 1 1 auto;
+        padding: 10px 6px;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+
+      .filtros-extras .filter-select {
+        flex: 1 1 100%;
+        width: 100%;
       }
 
       .filter-btn {
@@ -681,23 +781,23 @@
     <div class="dashboard-stats" id="statsContainer">
       <div class="stat-card danger">
         <div class="stat-value" id="statCriticos">0</div>
-        <div class="stat-label">🚨 Casos Críticos</div>
+        <div class="stat-label">🚨 <span class="rotulo-longo">Casos Críticos</span><span class="rotulo-curto">Críticos</span></div>
       </div>
       <div class="stat-card warning">
         <div class="stat-value" id="statAtencao">0</div>
-        <div class="stat-label">⚠️ Atenção Necessária</div>
+        <div class="stat-label">⚠️ <span class="rotulo-longo">Atenção Necessária</span><span class="rotulo-curto">Atenção</span></div>
       </div>
       <div class="stat-card success">
         <div class="stat-value" id="statEstaveis">0</div>
-        <div class="stat-label">✅ Estáveis</div>
+        <div class="stat-label">✅ <span class="rotulo-longo">Estáveis</span><span class="rotulo-curto">Estáveis</span></div>
       </div>
       <div class="stat-card">
         <div class="stat-value" id="statTotal">0</div>
-            <div class="stat-label">📊 Total de Usuários do SUS</div>
+            <div class="stat-label">📊 <span class="rotulo-longo">Total de Usuários do SUS</span><span class="rotulo-curto">Total</span></div>
       </div>
       <div class="stat-card" style="cursor:pointer;background:linear-gradient(135deg,#f5f3ff,#ede9fe);border:2px solid #c4b5fd;" onclick="abrirSatisfacaoModal()" title="Ver avaliações dos usuários">
         <div class="stat-value" id="statSatisfacao" style="color:#7c3aed;">—</div>
-        <div class="stat-label">⭐ Satisfação APP</div>
+        <div class="stat-label">⭐ <span class="rotulo-longo">Satisfação APP</span><span class="rotulo-curto">Satisfação</span></div>
       </div>
     </div>
     
@@ -707,22 +807,38 @@
       <div>
         <div class="search-bar">
           <input type="text" class="input-box search-input" placeholder="Buscar usuário do SUS por nome ou CPF..." id="searchInput" onkeyup="filtrarPacientes()">
-          <button class="filter-btn" type="button" onclick="baixarPlanilhaRegistros()">📥 Planilha</button>
-          <button class="filter-btn" type="button" onclick="carregarDados(true)">↻ Atualizar</button>
-          <button class="filter-btn active" data-filter="all" onclick="setFilter('all')">Todos</button>
-          <button class="filter-btn danger" data-filter="critical" onclick="setFilter('critical')">🚨 Críticos</button>
-          <button class="filter-btn" data-filter="warning" onclick="setFilter('warning')">⚠️ Atenção</button>
-          <button class="filter-btn" data-filter="stable" onclick="setFilter('stable')">✅ Estáveis</button>
-          <button class="filter-btn" data-filter="ubs" onclick="setFilter('ubs')">🏥 UBS</button>
-          <button class="filter-btn" data-filter="gestante" onclick="setFilter('gestante')">🤰 Gestantes</button>
-          <button class="filter-btn" data-filter="filhos" onclick="setFilter('filhos')">👶 Com Filhos</button>
-          <button class="filter-btn" data-filter="idoso" onclick="setFilter('idoso')">👴 Idosos 60+</button>
-          <select id="filtroRegiao" class="input-box filter-select" onchange="filtrarPacientesContexto()">
-            <option value="">Região: todas</option>
-          </select>
-          <select id="filtroEquipe" class="input-box filter-select" onchange="filtrarPacientesContexto()">
-            <option value="">Equipe: todas</option>
-          </select>
+
+          <!-- Filtros de uso diário: sempre visíveis, inclusive no celular. -->
+          <div class="filtros-principais">
+            <button class="filter-btn active" data-filter="all" onclick="setFilter('all')">Todos</button>
+            <button class="filter-btn danger" data-filter="critical" onclick="setFilter('critical')">🚨 Críticos</button>
+            <button class="filter-btn" data-filter="warning" onclick="setFilter('warning')">⚠️ Atenção</button>
+            <button class="filter-btn" data-filter="stable" onclick="setFilter('stable')">✅ Estáveis</button>
+          </div>
+
+          <!-- Linha de apoio: abre os filtros pontuais e concentra as ações. -->
+          <div class="linha-apoio">
+            <button class="filter-btn btn-mais-filtros" type="button" id="btnMaisFiltros" aria-expanded="false" aria-controls="filtrosExtras" onclick="alternarMaisFiltros()">▾ Mais filtros</button>
+            <button class="filter-btn" type="button" onclick="baixarPlanilhaRegistros()">📥 Planilha</button>
+            <button class="filter-btn" type="button" onclick="carregarDados(true)">↻ Atualizar</button>
+          </div>
+
+          <!-- Filtros pontuais: recolhidos no celular, sempre visíveis no desktop. -->
+          <div class="filtros-extras" id="filtrosExtras">
+            <button class="filter-btn" data-filter="ubs" onclick="setFilter('ubs')" title="Mostra só os usuários da UBS em que você atua">🏥 Minha UBS</button>
+            <button class="filter-btn" data-filter="gestante" onclick="setFilter('gestante')">🤰 Gestantes</button>
+            <button class="filter-btn" data-filter="filhos" onclick="setFilter('filhos')">👶 Com Filhos</button>
+            <button class="filter-btn" data-filter="idoso" onclick="setFilter('idoso')">👴 Idosos 60+</button>
+            <select id="filtroRegiao" class="input-box filter-select" onchange="filtrarPacientesContexto()">
+              <option value="">Cidade: todas</option>
+            </select>
+            <select id="filtroUbs" class="input-box filter-select" onchange="filtrarPacientesContexto()">
+              <option value="">UBS: todas</option>
+            </select>
+            <select id="filtroEquipe" class="input-box filter-select" onchange="filtrarPacientesContexto()">
+              <option value="">Equipe: todas</option>
+            </select>
+          </div>
         </div>
         
         <div class="patient-list" id="patientList">

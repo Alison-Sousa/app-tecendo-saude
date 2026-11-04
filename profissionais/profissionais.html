@@ -219,7 +219,7 @@ const ProAuth = ({onAuth, onBack}) => {
 // Ficha Médica do usuário do SUS
 const FichaMedica = ({initialData, onSave, onCancel}) => {
   const defaultFicha = {
-    foto_url:'', nome:'', cpf:'', nascimento:'', genero:'', raca:'', endereco:'', telefone:'', escolaridade:'', profissao:'', mora_sozinho:'', mora_companheiro:'', tem_filhos:'', qtd_filhos:'', filhos_json:'', regiao:'', ubs_referencia:'', equipe_ubs:'', acs_responsavel:'', hipertensao:'', tempo_diag_has:'', diabetes:'', tempo_diag_dm:'', gestante:'', infeccao_urinaria_gestacao:'', dependencias:'', tempo_dependencia:'', altura:'', peso_inicial:'', peso_atual:'', peso_primeira_consulta:'', imc_pre_gestacional:'', imc_atual:'', dum:'', gestacao_semanas:'', previsao_parto:'', faz_pre_natal:'', inicio_pre_natal:'', data_ultima_consulta_pre_natal:'', enxerga_bem:'', consulta_oftalmo:'', tempo_consulta_oftalmo:'', dificuldade_mastigar_falar_engolir:'', uso_medicacoes:'', nomes_medicacoes:'', posologia_dosagem:'', posologia_horario:'', data_ultima_prescricao:'', data_ultima_dispensacao:'', atividade_fisica:'', freq_atividade:'', tipo_atividade:'', meta_peso:'', meta_glicemia:'', meta_pa_min:'', meta_pa_max:'', condicoes:''
+    patient_id:'', foto_url:'', nome:'', cpf:'', nascimento:'', genero:'', raca:'', endereco:'', telefone:'', escolaridade:'', profissao:'', mora_sozinho:'', mora_companheiro:'', tem_filhos:'', qtd_filhos:'', filhos_json:'', regiao:'', ubs_referencia:'', equipe_ubs:'', acs_responsavel:'', hipertensao:'', tempo_diag_has:'', diabetes:'', tempo_diag_dm:'', gestante:'', infeccao_urinaria_gestacao:'', dependencias:'', tempo_dependencia:'', altura:'', peso_inicial:'', peso_atual:'', peso_primeira_consulta:'', imc_pre_gestacional:'', imc_atual:'', dum:'', gestacao_semanas:'', previsao_parto:'', faz_pre_natal:'', inicio_pre_natal:'', data_ultima_consulta_pre_natal:'', enxerga_bem:'', consulta_oftalmo:'', tempo_consulta_oftalmo:'', dificuldade_mastigar_falar_engolir:'', uso_medicacoes:'', nomes_medicacoes:'', posologia_dosagem:'', posologia_horario:'', data_ultima_prescricao:'', data_ultima_dispensacao:'', atividade_fisica:'', freq_atividade:'', tipo_atividade:'', meta_peso:'', meta_glicemia:'', meta_pa_min:'', meta_pa_max:'', condicoes:'', monitoramento_campos:'ambos'
   };
   const [form, setForm] = useState({ ...defaultFicha, ...(initialData || {}) });
   const [fotoPreview, setFotoPreview] = useState(initialData?.foto_url || '');
@@ -621,7 +621,7 @@ const FichaMedica = ({initialData, onSave, onCancel}) => {
           {fotoPreview ? <img src={fotoPreview} alt="foto" style={{width:'100%',height:'100%',objectFit:'cover'}}/> : '📷'}
         </div>
         <div className="flex flex-col gap-2">
-          <button type="button" className="btn-sec w-auto px-4 py-2 text-xs" onClick={openCameraFoto}>📸 Tirar Foto</button>
+          <button type="button" className="btn-sec w-auto px-4 py-2 text-xs" onClick={openCameraFoto}>📸 Foto do rosto</button>
         </div>
         <div className="text-xs text-gray-500 font-semibold">Tire uma foto do usuário do SUS.</div>
       </div>
@@ -669,6 +669,13 @@ const FichaMedica = ({initialData, onSave, onCancel}) => {
           return (<button key={label} type="button" onClick={toggle} className={`px-4 py-2 rounded-full text-sm font-semibold border ${isActive ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200'}`}>{label}</button>);
         })}
       </div>
+      <div className="section-title">O que o usuário vai registrar no app</div>
+      <select className="input-box" value={form.monitoramento_campos || 'ambos'} onChange={e=>updateField('monitoramento_campos', e.target.value)}>
+        <option value="ambos">Pressão e glicemia</option>
+        <option value="pa">Somente pressão arterial</option>
+        <option value="glicemia">Somente glicemia</option>
+      </select>
+      <div className="text-xs text-slate-500 mb-4" style={{marginTop:'-6px'}}>Define quais campos aparecem no monitoramento diário do usuário. Peso e atividade física aparecem sempre.</div>
       {requiredLabel('Gênero', 'genero')}
       <select className={requiredInputClass('genero')} value={form.genero} onChange={e=>updateField('genero', e.target.value)}><option value="">Escolha...</option><option>Masculino (a)</option><option>Feminino (a)</option><option>Não informado</option></select>
       {requiredLabel('Raça/Cor', 'raca')}
@@ -1157,7 +1164,7 @@ const FichaMedica = ({initialData, onSave, onCancel}) => {
       <input className="input-box" value={form.meta_pa_min} onChange={e=>updateField('meta_pa_min', e.target.value)} placeholder="Ex.: 110" />
       <div className="section-title">Fotos clínicas (opcional)</div>
       <div className="flex items-center gap-4 mb-4 flex-wrap">
-        <button type="button" className="btn-sec w-auto px-4 py-2 text-xs" onClick={openCameraClinica}>📸 Tirar Foto</button>
+        <button type="button" className="btn-sec w-auto px-4 py-2 text-xs" onClick={openCameraClinica}>📸 Foto clínica</button>
         <div className="text-xs text-gray-500 font-semibold">Tire fotos (pé, pele, boca, etc.) se necessário.</div>
       </div>
       {showCameraClinica && (
@@ -1300,7 +1307,11 @@ const ProDash = ({user, onLogout, initialMode, initialFormData, onUserUpdate}) =
     try {
       const clean = f.cpf.replace(/\D/g,'');
       const profNome = profissional?.enfermeira || profissional?.nome || 'Profissional';
-      const payload = { ...f, patient_id: 'cpf-' + clean, cpf: clean, created_by_nome: profNome, created_by_ubs: profissional?.ubs || '', created_by_cpf: profissional?.cpf || '', updated_at: new Date().toISOString() };
+      // O patient_id de um cadastro que já existe NUNCA é recalculado a partir do CPF.
+      // Recalcular criaria um segundo registro ao corrigir o CPF, deixando o
+      // histórico preso ao identificador antigo.
+      const patientIdExistente = String(f.patient_id || '').trim();
+      const payload = { ...f, patient_id: patientIdExistente || ('cpf-' + clean), cpf: clean, created_by_nome: profNome, created_by_ubs: profissional?.ubs || '', created_by_cpf: profissional?.cpf || '', updated_at: new Date().toISOString() };
       const canSync = navigator.onLine && !!supabase;
       if (canSync) {
         const { error } = await supabase.from('perfis').upsert(payload, { onConflict: 'patient_id' });

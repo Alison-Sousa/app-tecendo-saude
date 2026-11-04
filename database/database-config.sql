@@ -125,6 +125,10 @@ ALTER TABLE perfis ADD COLUMN IF NOT EXISTS meta_pa_sis_min integer;
 ALTER TABLE perfis ADD COLUMN IF NOT EXISTS meta_pa_dia_max integer;
 ALTER TABLE perfis ADD COLUMN IF NOT EXISTS meta_pa_dia_min integer;
 
+-- 2.2 Campos do registro diario visiveis para o usuario (controlado pelo profissional)
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS monitoramento_campos text;
+COMMENT ON COLUMN perfis.monitoramento_campos IS 'Quais campos aparecem no registro diario do usuario: pa (somente pressao), glicemia (somente glicemia) ou ambos. Vazio/nulo = ambos. Peso e atividade fisica aparecem sempre.';
+
 -- 3. REGISTROS (Atendimentos e Monitoramento Diário)
 CREATE TABLE IF NOT EXISTS registros (
   id serial PRIMARY KEY,

@@ -104,6 +104,109 @@ function loadCachedProfessional(cpf) {
   }
 }
 
+// ================================================
+// CORREÇÃO DE CPF DO USUÁRIO DO SUS
+// ================================================
+// O patient_id NÃO é alterado: é ele que liga registros e medicações ao
+// usuário. Corrigindo apenas perfis.cpf, o histórico continua ligado e não
+// há cadastro duplicado. O patient_id passa a ser só um identificador
+// interno, que deixa de coincidir com o CPF — nada no app o interpreta.
+
+function cpfSomenteDigitos(valor) {
+  return String(valor == null ? '' : valor).replace(/\D/g, '');
+}
+
+// Dígitos verificadores. Um CPF real sempre passa; serve para barrar digitação errada.
+function cpfValido(valor) {
+  var c = cpfSomenteDigitos(valor);
+  if (c.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(c)) return false;
+  var soma = 0, i, d1, d2;
+  for (i = 0; i < 9; i++) soma += Number(c.charAt(i)) * (10 - i);
+  d1 = (soma * 10) % 11;
+  if (d1 === 10) d1 = 0;
+  if (d1 !== Number(c.charAt(9))) return false;
+  soma = 0;
+  for (i = 0; i < 10; i++) soma += Number(c.charAt(i)) * (11 - i);
+  d2 = (soma * 10) % 11;
+  if (d2 === 10) d2 = 0;
+  return d2 === Number(c.charAt(10));
+}
+
+// Aplica a correção. Retorna { ok: true, cpf, nome } ou { ok: false, erro }.
+async function corrigirCpfUsuarioSus(opcoes) {
+  var o = opcoes || {};
+  var patientId = String(o.patient_id || '').trim();
+  var cpfNovo = cpfSomenteDigitos(o.cpfNovo);
+  var cpfAtual = cpfSomenteDigitos(o.cpfAtual);
+  var admin = o.admin || {};
+
+  if (!patientId) return { ok: false, erro: 'Usuário sem identificador interno; não é possível corrigir o CPF.' };
+  if (!navigator.onLine || typeof supabase === 'undefined' || !supabase) {
+    return { ok: false, erro: 'É preciso estar conectado à internet para corrigir o CPF.' };
+  }
+  if (cpfNovo.length !== 11) return { ok: false, erro: 'Informe os 11 dígitos do CPF.' };
+  if (!cpfValido(cpfNovo)) return { ok: false, erro: 'Este CPF não é válido. Confira os números digitados.' };
+  if (cpfNovo === cpfAtual) return { ok: false, erro: 'O CPF informado é igual ao atual.' };
+
+  try {
+    // perfis.cpf não tem restrição de unicidade no banco: checamos aqui.
+    var outros = await supabase.from('perfis').select('patient_id,nome').eq('cpf', cpfNovo).limit(5);
+    if (outros.error) throw outros.error;
+    var conflito = (outros.data || []).filter(function(p) { return p.patient_id !== patientId; });
+    if (conflito.length) {
+      return { ok: false, erro: 'Este CPF já está cadastrado para outro usuário do SUS' + (conflito[0].nome ? ' (' + conflito[0].nome + ')' : '') + '.' };
+    }
+
+    // Um CPF de profissional entraria em conflito com o login profissional.
+    var pro = await supabase.from('profissionais').select('cpf,nome').eq('cpf', cpfNovo).maybeSingle();
+    if (pro && pro.data) {
+      return { ok: false, erro: 'Este CPF pertence a um profissional cadastrado' + (pro.data.nome ? ' (' + pro.data.nome + ')' : '') + '.' };
+    }
+
+    var upd = await supabase.from('perfis')
+      .update({ cpf: cpfNovo, updated_at: new Date().toISOString() })
+      .eq('patient_id', patientId)
+      .select('patient_id,cpf,nome')
+      .maybeSingle();
+    if (upd.error) throw upd.error;
+    if (!upd.data) return { ok: false, erro: 'Usuário não encontrado para atualizar.' };
+
+    // Cópia desnormalizada do CPF nas medicações, para não ficar divergente.
+    try {
+      await supabase.from('medicamentos').update({ cpf_paciente: cpfNovo }).eq('patient_id', patientId);
+    } catch (e) { console.warn('Não foi possível atualizar cpf_paciente nas medicações:', e); }
+
+    // Auditoria: não bloqueia a correção se falhar.
+    try {
+      await supabase.from('gestao_auditoria').insert({
+        admin_profissional_id: admin.id || null,
+        admin_cpf: cpfSomenteDigitos(admin.cpf) || null,
+        admin_nome: admin.nome || admin.enfermeira || null,
+        acao: 'corrigir_cpf',
+        alvo_tipo: 'usuario',
+        alvo_id: patientId,
+        alvo_cpf: cpfAtual || null,
+        alvo_nome: upd.data.nome || null,
+        antes: { cpf: cpfAtual || null },
+        depois: { cpf: cpfNovo }
+      });
+    } catch (e) { console.warn('Auditoria da correção de CPF falhou:', e); }
+
+    // Espelha no banco local, quando a tela tiver Dexie carregado.
+    try {
+      if (typeof db !== 'undefined' && db && db.perfil) {
+        var local = await db.perfil.where('patient_id').equals(patientId).first();
+        if (local && local.id) await db.perfil.update(local.id, { cpf: cpfNovo });
+      }
+    } catch (e) {}
+
+    return { ok: true, cpf: cpfNovo, nome: upd.data.nome || '' };
+  } catch (e) {
+    return { ok: false, erro: (e && e.message) || 'Falha ao corrigir o CPF.' };
+  }
+}
+
 // Sincronização com Supabase
 async function syncManager() {
   if (!navigator.onLine || !supabase) return;
@@ -117,6 +220,7 @@ async function syncManager() {
       'enxerga_bem','consulta_oftalmo','tempo_consulta_oftalmo','dificuldade_mastigar_falar_engolir',
       'uso_medicacoes','nomes_medicacoes','posologia_dosagem','posologia_horario','data_ultima_prescricao','data_ultima_dispensacao',
       'atividade_fisica','freq_atividade','tipo_atividade','meta_peso','meta_glicemia','meta_pa_min','meta_pa_max',
+      'monitoramento_campos',
       'created_by_nome','created_by_ubs','created_by_cpf','created_at'
     ];
     const perfis = await db.perfil.where('synced').equals(0).toArray();

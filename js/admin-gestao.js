@@ -104,6 +104,7 @@
     const [selecionado, setSelecionado] = useState(null);
     const [form, setForm] = useState({});
     const [erroGestao, setErroGestao] = useState('');
+    const [corrigindoCpf, setCorrigindoCpf] = useState(false);
 
     const adminCpf = onlyDigits(profissional?.cpf);
     const adminNome = profissional?.nome || profissional?.enfermeira || profissional?.name || '';
@@ -229,6 +230,44 @@
     const fecharDetalhe = () => {
       setSelecionado(null);
       setForm({});
+    };
+
+    // Correção de CPF fora do "Salvar alterações": muda o dado de acesso do
+    // próprio usuário, então pede confirmação e passa por validação própria.
+    // O identificador interno (patient_id) não muda, preservando o histórico.
+    const corrigirCpfDoUsuario = async () => {
+      if (!selecionado || selecionado.tipo !== 'usuario') return;
+      const alvo = selecionado.item;
+      const cpfAtual = onlyDigits(alvo.cpf);
+      const cpfNovo = onlyDigits(form.cpf);
+      if (cpfNovo === cpfAtual) return alert('O CPF informado é igual ao atual.');
+      if (cpfNovo.length !== 11) return alert('Informe os 11 dígitos do CPF.');
+
+      const confirmou = window.confirm(
+        'Corrigir o CPF de ' + (alvo.nome || 'usuário do SUS') + '?\n\n' +
+        'De:   ' + (maskCpf(cpfAtual) || '(vazio)') + '\n' +
+        'Para: ' + maskCpf(cpfNovo) + '\n\n' +
+        'O histórico de registros e medicações é preservado.\n' +
+        'A partir de agora a pessoa entra no app com o NOVO CPF — avise-a.'
+      );
+      if (!confirmou) return;
+
+      setCorrigindoCpf(true);
+      try {
+        const r = await corrigirCpfUsuarioSus({
+          patient_id: alvo.patient_id,
+          cpfAtual,
+          cpfNovo,
+          admin: { id: profissional?.id, cpf: profissional?.cpf, nome: adminNome }
+        });
+        if (!r.ok) { alert('Não foi possível corrigir o CPF.\n\n' + r.erro); return; }
+        setUsuarios((lista) => lista.map((u) => u.patient_id === alvo.patient_id ? { ...u, cpf: r.cpf } : u));
+        setSelecionado((s) => s && s.tipo === 'usuario' ? { ...s, item: { ...s.item, cpf: r.cpf } } : s);
+        setForm((f) => ({ ...f, cpf: maskCpf(r.cpf) }));
+        alert('CPF corrigido.\n\nO usuário agora entra no app com ' + maskCpf(r.cpf) + '.');
+      } finally {
+        setCorrigindoCpf(false);
+      }
     };
 
     const salvarUsuario = async () => {
@@ -447,7 +486,26 @@
             <InfoLinha label="Cadastro" value={formatarDataGestao(selecionado.item.created_at)} />
             <InfoLinha label="Última atualização" value={formatarDataGestao(selecionado.item.updated_at)} />
             <Campo label="Nome"><input className="input-box" value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} /></Campo>
-            <Campo label="CPF"><input className="input-box" value={maskCpf(form.cpf)} disabled style={{background:'#f8fafc',color:'#64748b'}} /></Campo>
+            <Campo label="CPF">
+              <input
+                className="input-box"
+                value={maskCpf(form.cpf)}
+                inputMode="numeric"
+                maxLength={14}
+                onChange={(e) => setForm({ ...form, cpf: maskCpf(e.target.value) })} />
+              <div style={{fontSize:11,color:'#94a3b8',fontWeight:600,marginTop:-4,marginBottom:8,lineHeight:1.4,textTransform:'none',letterSpacing:0}}>
+                O usuário entra no app com este CPF. O histórico é preservado.
+                A troca só é aplicada pelo botão abaixo; "Salvar usuário" não altera o CPF.
+              </div>
+              <button
+                type="button"
+                className="btn-sec"
+                style={{width:'auto',padding:'8px 14px',fontSize:13}}
+                disabled={corrigindoCpf}
+                onClick={corrigirCpfDoUsuario}>
+                {corrigindoCpf ? 'Corrigindo...' : 'Corrigir CPF'}
+              </button>
+            </Campo>
             <Campo label="Telefone"><input className="input-box" value={form.telefone} onChange={(e) => setForm({ ...form, telefone: maskTelefone(e.target.value) })} /></Campo>
             <Campo label="Foto"><input className="input-box" placeholder="URL da foto" value={form.foto_url} onChange={(e) => setForm({ ...form, foto_url: e.target.value })} /></Campo>
             <Campo label="Município">

@@ -292,6 +292,31 @@ const notifyUser = async (title, body, tag) => {
 
 const isCriticalHealth = (pa, glicemia) => (pa && pa >= 160) || (glicemia && glicemia >= 200) || (glicemia && glicemia < 70);
 
+// Faixas plausíveis de pressão arterial (mmHg).
+// Amplas o bastante para registrar crise hipertensiva real (ex.: 220/130),
+// mas fecham a porta para erro de digitação (ex.: 1000 em vez de 100).
+const PA_LIMITES = { SIS_MIN: 60, SIS_MAX: 250, DIA_MIN: 30, DIA_MAX: 150 };
+
+// PA nunca passa de 3 dígitos: corta o 4º caractere na própria digitação.
+const sanitizarPA = (valor) => String(valor == null ? '' : valor).replace(/\D/g, '').slice(0, 3);
+
+const paForaDaFaixa = (valor, min, max) => {
+  if (valor === '' || valor === null || valor === undefined) return false;
+  const n = Number(valor);
+  return !Number.isFinite(n) || n < min || n > max;
+};
+
+// Quais campos o usuário preenche no registro diário, conforme a linha de cuidado.
+// O profissional define em perfis.monitoramento_campos; vazio ou desconhecido
+// mostra os dois, mantendo o comportamento de quem já estava cadastrado.
+// Peso e atividade física não entram neste controle: aparecem sempre.
+const camposMonitoramento = (perfil) => {
+  const modo = String(perfil && perfil.monitoramento_campos || '').trim().toLowerCase();
+  if (modo === 'pa') return { pa: true, glicemia: false };
+  if (modo === 'glicemia') return { pa: false, glicemia: true };
+  return { pa: true, glicemia: true };
+};
+
 const tocarAlertaMedicacao = () => {
   try {
     const audio = new Audio('../audios/Alerta.mp3');
@@ -378,6 +403,15 @@ const requestMediaPermission = async (permissionType = 'RECORD_AUDIO') => {
   return true;
 };
 
+// Respostas podem chegar como array ou como texto JSON, local ou do servidor.
+const normalizeRepliesArray = (valor) => {
+  if (Array.isArray(valor)) return valor;
+  if (typeof valor === 'string' && valor.trim()) {
+    try { const p = JSON.parse(valor); if (Array.isArray(p)) return p; } catch {}
+  }
+  return [];
+};
+
 const syncRegistrosSupabase = async (patient_id) => {
   if (!navigator.onLine || !supabase || !patient_id) return;
   try {
@@ -385,10 +419,12 @@ const syncRegistrosSupabase = async (patient_id) => {
     if (error || !data) return;
     const existing = await db.registros.where('patient_id').equals(patient_id).toArray();
     const idByRegistro = new Map();
+    const localPorRegistro = new Map();
     const seen = new Set();
     existing.forEach(reg => {
       if (!reg?.registro_id) return;
       if (!idByRegistro.has(reg.registro_id)) idByRegistro.set(reg.registro_id, reg.id);
+      if (!localPorRegistro.has(reg.registro_id)) localPorRegistro.set(reg.registro_id, reg);
     });
     const dupIds = existing
       .filter(reg => reg?.registro_id && seen.has(reg.registro_id) ? true : (seen.add(reg.registro_id), false))
@@ -404,6 +440,26 @@ const syncRegistrosSupabase = async (patient_id) => {
           const parsed = JSON.parse(r.replies_json);
           if (Array.isArray(parsed)) replies = parsed;
         } catch {}
+      }
+      // Antes o que vinha do servidor substituía o registro local inteiro e já
+      // marcava synced:1. Uma mensagem recém-escrita e ainda não enviada era
+      // apagada e dada como sincronizada — ela nunca chegava ao profissional.
+      // Agora o remoto é a base e as respostas locais que ainda não estão lá
+      // são preservadas, mantendo synced:0 para o envio acontecer.
+      const local = localPorRegistro.get(r.registro_id);
+      let pendente = false;
+      if (local) {
+        const locais = normalizeRepliesArray(local.replies ?? local.replies_json);
+        if (locais.length) {
+          const chave = x => `${x.from}_${x.at}_${String(x.text || '').substring(0, 30)}`;
+          const jaNoServidor = new Set(replies.map(chave));
+          const faltando = locais.filter(x => !jaNoServidor.has(chave(x)));
+          if (faltando.length) {
+            replies = [...replies, ...faltando];
+            pendente = true;
+          }
+        }
+        if (Number(local.synced) === 0) pendente = true;
       }
       return ({
         registro_id: r.registro_id,
@@ -425,7 +481,7 @@ const syncRegistrosSupabase = async (patient_id) => {
         gestante: r.gestante || null,
         gestacao_semanas: r.gestacao_semanas ?? null,
         atividade_fisica: r.atividade_fisica || '',
-        synced: 1,
+        synced: pendente ? 0 : 1,
         id: idByRegistro.get(r.registro_id)
       });
     });
@@ -676,6 +732,11 @@ const PatientMainMenu = ({ user, onSelect, onLogout }) => {
             <div className="text-gray-400 text-sm">Vacinas e saúde dos filhos</div>
           </button>
         )}
+        <button className="big-btn" onClick={() => onSelect('videos')}>
+          <div className="big-btn-icon bg-rose-100">🎥</div>
+          <div className="font-bold text-lg text-slate-800">Vídeos</div>
+          <div className="text-gray-400 text-sm">Orientações em vídeo e áudio</div>
+        </button>
         <button className="big-btn" onClick={() => onSelect('chat')}>
           <div className="big-btn-icon bg-amber-100">💬</div>
           <div className="font-bold text-lg text-slate-800">Converse Conosco</div>
@@ -702,6 +763,7 @@ const AcompanhamentoSaude = ({ user, onBack }) => {
     { value: 'outro', label: 'Outro' }
   ];
   const patientKey = user.patient_id || user.patient_id || 'cpf-' + user.cpf;
+  const { pa: mostrarPA, glicemia: mostrarGlicemia } = camposMonitoramento(user);
   const [lastData, setLastData] = useState(null);
   const [bpMax, setBpMax] = useState('');
   const [bpMin, setBpMin] = useState('');
@@ -786,20 +848,45 @@ const AcompanhamentoSaude = ({ user, onBack }) => {
   
   const handleSave = async () => {
     const toNum = v => { const n = Number(String(v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
-    const sys = toNum(bpMax), dia = toNum(bpMin), w = toNum(peso), g = toNum(glicemia);
+    // Campo em branco precisa virar null, não 0: Number('') === 0 fazia o vazio
+    // passar pela validação e ser gravado como 0 (PA Mínima é opcional).
+    const vazio = v => String(v == null ? '' : v).trim() === '';
+    const sys = vazio(bpMax) ? null : toNum(bpMax);
+    const dia = vazio(bpMin) ? null : toNum(bpMin);
+    const w = vazio(peso) ? null : toNum(peso);
+    const g = vazio(glicemia) ? null : toNum(glicemia);
     const atividadeConcatenada = atividade.join('|') || null;
-    if(sys === null || w === null || g === null) return alert('Preencha PA Máxima, Peso e Glicemia.');
+    // Só exige o que está visível para este usuário.
+    const faltando = [];
+    if(mostrarPA && sys === null) faltando.push('PA Máxima');
+    if(w === null) faltando.push('Peso');
+    if(mostrarGlicemia && g === null) faltando.push('Glicemia');
+    if(faltando.length) return alert('Preencha ' + faltando.join(', ') + '.');
+    if(mostrarPA){
+      if(sys < PA_LIMITES.SIS_MIN || sys > PA_LIMITES.SIS_MAX) return alert(`Confira a PA Máxima: ${sys} não é um valor possível.\n\nInforme um número entre ${PA_LIMITES.SIS_MIN} e ${PA_LIMITES.SIS_MAX} mmHg (exemplo: 120).`);
+      if(dia !== null && (dia < PA_LIMITES.DIA_MIN || dia > PA_LIMITES.DIA_MAX)) return alert(`Confira a PA Mínima: ${dia} não é um valor possível.\n\nInforme um número entre ${PA_LIMITES.DIA_MIN} e ${PA_LIMITES.DIA_MAX} mmHg (exemplo: 80).`);
+      if(dia !== null && dia >= sys) return alert(`A PA Mínima (${dia}) não pode ser maior ou igual à PA Máxima (${sys}).\n\nConfira se os valores não foram trocados de lugar.`);
+    }
     setSaving(true);
     try {
       const rid = uuidv4(), now = new Date().toISOString();
       const gestacaoInfo = await calcularGestacaoDinamicaRegistro(patientKey, now);
-      const jejumVal = glicemiaJejum || null;
-      const localId = await db.registros.add({ registro_id: rid, patient_id: patientKey, device_id: 'dev', texto: `PA: ${sys}/${dia||'-'} | Peso: ${w}kg | Glicemia: ${g}${jejumVal ? (jejumVal === 'jejum' ? ' (jejum)' : ' (pós-refeição)') : ''}`, tipo: 'monitoramento', status: 'pendente', created_at: now, updated_at: now, replies: [], synced: 0, pa_sistolica: sys, pa_diastolica: dia, peso_kg: w, glicemia_mg: g, glicemia_jejum: jejumVal, gestante: gestacaoInfo.gestante, gestacao_semanas: gestacaoInfo.gestacao_semanas, atividade_fisica: atividadeConcatenada });
-      await enviarRegistroSupabase({ id: localId, registro_id: rid, patient_id: patientKey, device_id: 'dev', texto: `PA: ${sys}/${dia||'-'} | Peso: ${w}kg | Glicemia: ${g}${jejumVal ? (jejumVal === 'jejum' ? ' (jejum)' : ' (pós-refeição)') : ''}`, tipo: 'monitoramento', status: 'pendente', created_at: now, updated_at: now, pa_sistolica: sys, pa_diastolica: dia, peso_kg: w, glicemia_mg: g, glicemia_jejum: jejumVal, gestante: gestacaoInfo.gestante, gestacao_semanas: gestacaoInfo.gestacao_semanas, atividade_fisica: atividadeConcatenada });
+      // Campo oculto para este usuário não é gravado, mesmo que tenha sobrado valor no estado.
+      const sysFinal = mostrarPA ? sys : null;
+      const diaFinal = mostrarPA ? dia : null;
+      const gFinal = mostrarGlicemia ? g : null;
+      const jejumVal = mostrarGlicemia ? (glicemiaJejum || null) : null;
+      const partesTexto = [];
+      if(mostrarPA) partesTexto.push(`PA: ${sysFinal}/${diaFinal || '-'}`);
+      partesTexto.push(`Peso: ${w}kg`);
+      if(mostrarGlicemia) partesTexto.push(`Glicemia: ${gFinal}${jejumVal ? (jejumVal === 'jejum' ? ' (jejum)' : ' (pós-refeição)') : ''}`);
+      const dadosRegistro = { registro_id: rid, patient_id: patientKey, device_id: 'dev', texto: partesTexto.join(' | '), tipo: 'monitoramento', status: 'pendente', created_at: now, updated_at: now, pa_sistolica: sysFinal, pa_diastolica: diaFinal, peso_kg: w, glicemia_mg: gFinal, glicemia_jejum: jejumVal, gestante: gestacaoInfo.gestante, gestacao_semanas: gestacaoInfo.gestacao_semanas, atividade_fisica: atividadeConcatenada };
+      const localId = await db.registros.add({ ...dadosRegistro, replies: [], synced: 0 });
+      await enviarRegistroSupabase({ ...dadosRegistro, id: localId });
       await syncRegistrosSupabase(patientKey);
-      setLastData({ pa: sys, paDiastolica: dia, peso: w, glicemia: g, atividade: atividadeConcatenada || '', updated_at: now });
+      setLastData({ pa: sysFinal, paDiastolica: diaFinal, peso: w, glicemia: gFinal, atividade: atividadeConcatenada || '', updated_at: now });
       setLastAt(now);
-      const isCriticoAtual = isCriticalHealth(sys, g);
+      const isCriticoAtual = isCriticalHealth(sysFinal, gFinal);
       if (isCriticoAtual) {
         alert('🚨 Foi identificado registro crítico, procure atendimento médico mais próximo.');
         notifyUser('Alerta de Saúde', 'Seus dados indicam valores críticos. Procure atendimento se necessário.', `saude_${patientKey}_${now}`);
@@ -811,23 +898,48 @@ const AcompanhamentoSaude = ({ user, onBack }) => {
     } finally { setSaving(false); }
   };
   
+  const sysInvalido = paForaDaFaixa(bpMax, PA_LIMITES.SIS_MIN, PA_LIMITES.SIS_MAX);
+  const diaInvalido = paForaDaFaixa(bpMin, PA_LIMITES.DIA_MIN, PA_LIMITES.DIA_MAX);
+  const paInvertida = mostrarPA && !sysInvalido && !diaInvalido && bpMax !== '' && bpMin !== '' && Number(bpMin) >= Number(bpMax);
+  const estiloPAInvalida = { borderColor: '#ef4444', background: '#fef2f2', marginBottom: '4px' };
+  const tituloTela = mostrarPA && mostrarGlicemia ? 'Pressão e Glicemia' : mostrarPA ? 'Pressão Arterial' : 'Glicemia';
+
   return (
     <div className="p-5 fade-in min-h-screen">
       <div className="flex items-center gap-4 mb-6">
         <button onClick={onBack} className="text-2xl font-bold text-gray-400">←</button>
-        <h2 className="text-xl font-bold">Pressão e Glicemia</h2>
+        <h2 className="text-xl font-bold">{tituloTela}</h2>
       </div>
       <HealthStatusCard pa={lastData?.pa} paDiastolica={lastData?.paDiastolica} glicemia={lastData?.glicemia} peso={lastData?.peso} atividade={lastData?.atividade} lastUpdate={lastData?.updated_at} />
       <div className="bg-white border border-emerald-100 rounded-2xl p-5 shadow-sm mb-6">
         <h3 className="text-lg font-extrabold text-emerald-900 mb-1">Monitoramento diário</h3>
         <p className="text-sm text-emerald-700 mb-4">Preencha os novos valores</p>
         <div className="grid grid-cols-2 gap-3">
-          <div><label className="text-xs text-slate-500 font-semibold">PA Máxima (mmHg)</label><input className="input-box" type="number" inputMode="numeric" value={bpMax} onChange={e=>setBpMax(e.target.value)} placeholder="Ex.: 120" /></div>
-          <div><label className="text-xs text-slate-500 font-semibold">PA Mínima (mmHg)</label><input className="input-box" type="number" inputMode="numeric" value={bpMin} onChange={e=>setBpMin(e.target.value)} placeholder="Ex.: 80" /></div>
+          {mostrarPA && (
+            <div>
+              <label className="text-xs text-slate-500 font-semibold">PA Máxima (mmHg)</label>
+              <input className="input-box" type="number" inputMode="numeric" min={PA_LIMITES.SIS_MIN} max={PA_LIMITES.SIS_MAX} value={bpMax} onChange={e=>setBpMax(sanitizarPA(e.target.value))} placeholder="Ex.: 120" style={sysInvalido ? estiloPAInvalida : undefined} />
+              {sysInvalido && <div className="text-[11px] font-bold text-red-600 mb-2">Valor possível: {PA_LIMITES.SIS_MIN} a {PA_LIMITES.SIS_MAX}</div>}
+            </div>
+          )}
+          {mostrarPA && (
+            <div>
+              <label className="text-xs text-slate-500 font-semibold">PA Mínima (mmHg)</label>
+              <input className="input-box" type="number" inputMode="numeric" min={PA_LIMITES.DIA_MIN} max={PA_LIMITES.DIA_MAX} value={bpMin} onChange={e=>setBpMin(sanitizarPA(e.target.value))} placeholder="Ex.: 80" style={diaInvalido ? estiloPAInvalida : undefined} />
+              {diaInvalido && <div className="text-[11px] font-bold text-red-600 mb-2">Valor possível: {PA_LIMITES.DIA_MIN} a {PA_LIMITES.DIA_MAX}</div>}
+            </div>
+          )}
           <div><label className="text-xs text-slate-500 font-semibold">Peso (kg)</label><input className="input-box" type="number" step="0.1" inputMode="decimal" value={peso} onChange={e=>setPeso(e.target.value)} placeholder="Ex.: 70" /></div>
-          <div><label className="text-xs text-slate-500 font-semibold">Glicemia (mg/dL)</label><input className="input-box" type="number" inputMode="numeric" value={glicemia} onChange={e=>setGlicemia(e.target.value)} placeholder="Ex.: 100" /></div>
+          {mostrarGlicemia && (
+            <div><label className="text-xs text-slate-500 font-semibold">Glicemia (mg/dL)</label><input className="input-box" type="number" inputMode="numeric" value={glicemia} onChange={e=>setGlicemia(e.target.value)} placeholder="Ex.: 100" /></div>
+          )}
         </div>
-        <div className="mt-2">
+        {paInvertida && (
+          <div className="text-xs font-bold text-red-600 bg-red-50 border border-red-200 rounded-xl p-3 mb-2">
+            A PA Mínima não pode ser maior que a PA Máxima. Os valores podem estar trocados de lugar.
+          </div>
+        )}
+        <div className="mt-2" style={mostrarGlicemia ? undefined : {display:'none'}}>
           <label className="text-xs text-slate-500 font-semibold block mb-1">Condição da Glicemia</label>
           <div className="flex gap-3">
             <label className={`flex-1 flex items-center justify-center gap-2 rounded-xl border-2 px-3 py-3 text-sm font-bold cursor-pointer transition-all ${glicemiaJejum === 'jejum' ? 'border-emerald-500 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-500'}`}>
@@ -2152,8 +2264,11 @@ const ChatConversa = ({ user, registro, onBack }) => {
       
       reps.push(newReply);
       await db.registros.update(reg.id, { replies: reps, updated_at: now, synced: 0 });
-      
-      syncManager();
+
+      // Esperar o envio terminar antes de seguir: carregarMensagens() logo
+      // abaixo puxa do servidor, e sem o await a puxada chegava primeiro e
+      // apagava a mensagem recém-escrita, que então nunca era entregue.
+      await syncManager();
       setTxt('');
       files.forEach(f => f.preview && URL.revokeObjectURL(f.preview));
       setFiles([]);
@@ -2254,6 +2369,89 @@ const ChatConversa = ({ user, registro, onBack }) => {
 };
 
 // Login Profissional
+// Vídeos educativos — reaproveita LEARN_ITEMS (js/config.js).
+// Com internet mostra o vídeo do YouTube; sem internet cai no áudio local,
+// que já vem no aparelho e no cache do service worker.
+const VideosEducativos = ({ onBack, online }) => {
+  const itens = Array.isArray(typeof LEARN_ITEMS !== 'undefined' ? LEARN_ITEMS : null) ? LEARN_ITEMS : [];
+  const [aberto, setAberto] = useState(itens.length ? 0 : -1);
+
+  return (
+    <div className="p-5 fade-in min-h-screen">
+      <div className="flex items-center gap-4 mb-2">
+        <button onClick={onBack} className="text-2xl font-bold text-gray-400">←</button>
+        <h2 className="text-xl font-bold">Vídeos</h2>
+      </div>
+      <p className="text-sm text-slate-500 mb-5">Conteúdo educativo da equipe de saúde. Toque em um tema para abrir.</p>
+
+      {!online && (
+        <div className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4">
+          Sem internet agora. Os vídeos não carregam, mas você pode ouvir o áudio e ler as orientações de cada tema.
+        </div>
+      )}
+
+      {itens.length === 0 && (
+        <div className="text-sm text-slate-500 bg-white border border-slate-200 rounded-2xl p-5 text-center">
+          Nenhum vídeo disponível no momento.
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {itens.map((item, i) => {
+          const videoId = typeof getYoutubeId === 'function' ? getYoutubeId(item.video) : '';
+          const estaAberto = aberto === i;
+          return (
+            <div key={item.title || i} className="bg-white border border-emerald-100 rounded-2xl shadow-sm overflow-hidden">
+              <button
+                className="w-full text-left p-4 flex items-center gap-3"
+                style={{background:'none', border:'none', cursor:'pointer'}}
+                onClick={() => setAberto(estaAberto ? -1 : i)}>
+                <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center text-2xl" style={{flex:'0 0 auto'}}>🎥</div>
+                <div className="flex-1" style={{minWidth:0}}>
+                  <div className="font-bold text-slate-800">{item.title}</div>
+                  <div className="text-xs text-slate-500">{item.kicker}</div>
+                </div>
+                <div className="text-xl text-slate-400">{estaAberto ? '▴' : '▾'}</div>
+              </button>
+
+              {estaAberto && (
+                <div className="px-4 pb-4">
+                  {online && videoId && (
+                    <div className="rounded-xl overflow-hidden border border-emerald-200 mb-3" style={{background:'#000'}}>
+                      <iframe
+                        title={item.title}
+                        src={`https://www.youtube.com/embed/${videoId}`}
+                        style={{width:'100%', height:'200px', border:'none', display:'block'}}
+                        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen></iframe>
+                    </div>
+                  )}
+                  {online && !videoId && (
+                    <div className="text-xs font-bold text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3 mb-3">
+                      Vídeo não disponível para este tema.
+                    </div>
+                  )}
+                  {item.audio && (
+                    <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 mb-3">
+                      <div className="text-xs font-bold text-emerald-800 mb-2">🎧 Ouvir as orientações {online ? '' : '(funciona sem internet)'}</div>
+                      <audio controls preload="none" className="w-full" src={`../audios/${item.audio}`}></audio>
+                    </div>
+                  )}
+                  <div className="space-y-2 text-sm text-slate-700">
+                    {(item.body || []).map((p, k) => (<p key={k}>{p}</p>))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <button className="btn-sec mt-5" onClick={onBack}>← Voltar ao Menu</button>
+    </div>
+  );
+};
+
 const ProAuth = ({onAuth, onBack, tipo}) => {
   const [step, setStep] = useState('cpf');
   const [cpf, setCpf] = useState('');
@@ -2809,6 +3007,7 @@ const App = () => {
       {route === 'monitoramento' && user && <MeuMonitoramento user={user} onBack={() => setRoute('menu')} />}
       {route === 'gestacao' && user && <AcompanhamentoGestacao user={user} onBack={() => setRoute('menu')} onUserUpdate={updates => setUser(prev => ({ ...prev, ...updates }))} />}
       {route === 'crianca' && user && <AcompanhamentoCrianca user={user} onBack={() => setRoute('menu')} />}
+      {route === 'videos' && user && <VideosEducativos onBack={() => setRoute('menu')} online={online} />}
       {route === 'chat' && user && <ConverseConosco user={user} onBack={() => setRoute('menu')} />}
       {route === 'satisfacao' && user && <PesquisaSatisfacao user={user} onBack={() => setRoute('menu')} />}
       {route === 'pro_login' && <ProAuth onAuth={proLogin} onBack={() => window.location.href = '../index.html'} tipo={PRO_TIPO} />}
