@@ -799,6 +799,10 @@
         <div class="stat-value" id="statSatisfacao" style="color:#7c3aed;">—</div>
         <div class="stat-label">⭐ <span class="rotulo-longo">Satisfação APP</span><span class="rotulo-curto">Satisfação</span></div>
       </div>
+      <div class="stat-card" style="cursor:pointer;" onclick="setFilter('arquivados')" title="Cadastros fora do monitoramento: óbito, mudança e outros">
+        <div class="stat-value" id="statArquivados">0</div>
+        <div class="stat-label">🗄️ <span class="rotulo-longo">Arquivados</span><span class="rotulo-curto">Arquiv.</span></div>
+      </div>
     </div>
     
     <!-- Main Layout -->
@@ -829,6 +833,7 @@
             <button class="filter-btn" data-filter="gestante" onclick="setFilter('gestante')">🤰 Gestantes</button>
             <button class="filter-btn" data-filter="filhos" onclick="setFilter('filhos')">👶 Com Filhos</button>
             <button class="filter-btn" data-filter="idoso" onclick="setFilter('idoso')">👴 Idosos 60+</button>
+            <button class="filter-btn" data-filter="arquivados" onclick="setFilter('arquivados')" title="Cadastros fora do monitoramento: óbito, mudança e outros">🗄️ Arquivados</button>
             <select id="filtroRegiao" class="input-box filter-select" onchange="filtrarPacientesContexto()">
               <option value="">Cidade: todas</option>
             </select>
@@ -942,6 +947,32 @@
         <button class="modal-close" onclick="fecharMidia()">&times;</button>
       </div>
       <div class="modal-body" id="mediaModalBody" style="display:flex;align-items:center;justify-content:center;">
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de Arquivamento -->
+  <div class="modal-overlay" id="arquivarModal" style="display:none; z-index:12000;">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-header">
+        <h3 class="modal-title">🗄️ Arquivar cadastro</h3>
+        <button class="modal-close" onclick="fecharArquivamentoModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="text-sm mb-4">Arquivando o cadastro de <b id="arquivarNome"></b>.</p>
+        <div class="input-group">
+          <label class="section-title" for="arquivarMotivo">Motivo</label>
+          <select id="arquivarMotivo" class="input-box" onchange="atualizarAvisoArquivamento()"></select>
+        </div>
+        <div class="input-group">
+          <label class="section-title" for="arquivarDetalhe" id="arquivarDetalheLabel">Observações</label>
+          <textarea id="arquivarDetalhe" class="input-box" rows="3"></textarea>
+        </div>
+        <div id="arquivarAviso" class="alert alert-warning" style="display:none;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="fecharArquivamentoModal()">Cancelar</button>
+        <button class="btn btn-primary" id="btnConfirmarArquivamento" onclick="confirmarArquivamento()">Arquivar cadastro</button>
       </div>
     </div>
   </div>

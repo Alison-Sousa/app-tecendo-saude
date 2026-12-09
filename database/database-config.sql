@@ -584,3 +584,60 @@ GRANT EXECUTE ON FUNCTION app_coordenador_excluir_usuario(text, text) TO authent
 GRANT EXECUTE ON FUNCTION app_coordenador_excluir_profissional(uuid, text) TO authenticated;
 
 COMMENT ON COLUMN profissionais.tipo IS 'Valores usados no app: acs, tecnico_enfermagem, telessaude, equipe_ubs, gerente_unidade, coordenador_ab.';
+
+-- ============================================================
+-- ARQUIVAMENTO DE USUARIO DO SUS (obito, mudanca, outro)
+-- ============================================================
+-- Arquivar tira a pessoa do monitoramento ativo da equipe SEM apagar nada:
+-- perfil, registros e medicacoes continuam no banco. E a alternativa segura
+-- ao "Excluir usuario", que apaga em cascata e nao deve ser usado para quem
+-- faleceu ou mudou de endereco.
+--
+-- arquivado_em e a propria flag: NULL = ativo, preenchido = arquivado.
+-- Assim nao existe o estado inconsistente de "arquivado sem data".
+--
+-- A auditoria NAO precisa de mudanca: gestao_auditoria.acao e texto livre,
+-- entao 'arquivar' e 'desarquivar' entram com antes/depois em jsonb como as
+-- demais acoes.
+
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS arquivado_em timestamptz;
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS arquivado_motivo text;
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS arquivado_detalhe text;
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS arquivado_por_cpf text;
+ALTER TABLE perfis ADD COLUMN IF NOT EXISTS arquivado_por_nome text;
+
+COMMENT ON COLUMN perfis.arquivado_em IS 'Quando foi arquivado. NULL = usuario ativo, em monitoramento.';
+COMMENT ON COLUMN perfis.arquivado_motivo IS 'obito | mudanca | outro. Obito encerra o acesso ao app (sem login e sem lembrete de medicacao); os demais mantem o login com aviso na tela.';
+COMMENT ON COLUMN perfis.arquivado_detalhe IS 'Complemento do motivo: data do obito, para onde mudou, etc.';
+COMMENT ON COLUMN perfis.arquivado_por_cpf IS 'CPF do profissional que arquivou. O historico completo fica em gestao_auditoria.';
+
+-- Indice parcial: serve a consulta do filtro "Arquivados", que pede
+-- arquivado_em IS NOT NULL e e a minoria das linhas. A consulta dos ativos
+-- (IS NULL) varre quase a tabela toda de qualquer forma e nao se beneficia
+-- de indice neste volume.
+CREATE INDEX IF NOT EXISTS perfis_arquivado_em_idx
+  ON perfis (arquivado_em) WHERE arquivado_em IS NOT NULL;
+
+-- ============================================================
+-- AUDITORIA: a tabela estava com RLS ligada e SEM nenhuma policy
+-- ============================================================
+-- Descoberto em teste de ponta a ponta: todo INSERT em gestao_auditoria
+-- falhava com 42501 ("new row violates row-level security policy"). As tres
+-- chamadas do app (corrigir CPF, editar/excluir em Gerenciar Usuarios e
+-- arquivar/desarquivar) envolvem o insert num try/catch que so faz
+-- console.warn, entao a trilha nunca gravou nada e ninguem foi avisado.
+-- O bloco "RLS OFF" acima nao cobre esta tabela porque ela foi criada depois.
+--
+-- O app SO INSERE aqui, nunca le (verificado em todo o codigo). Por isso a
+-- policy e de INSERT apenas: a trilha fica append-only para quem usa a anon
+-- key. Sem policy de SELECT/UPDATE/DELETE, quem tiver a chave publica nao
+-- consegue ler nem apagar a auditoria -- mais seguro do que desligar a RLS
+-- como nas outras tabelas. A leitura segue pelo painel do Supabase e pelas
+-- funcoes SECURITY DEFINER, que rodam como o dono e ignoram RLS.
+
+ALTER TABLE gestao_auditoria ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS gestao_auditoria_insert ON gestao_auditoria;
+CREATE POLICY gestao_auditoria_insert ON gestao_auditoria
+  FOR INSERT TO anon, authenticated
+  WITH CHECK (true);

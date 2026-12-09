@@ -334,6 +334,18 @@ const extrairHorariosMedicacao = (raw) => {
   return Array.from(new Set(horarios));
 };
 
+// Cancela os lembretes de medicação já agendados no Android (faixa de IDs
+// 9000-9099). Necessário no arquivamento por óbito: o agendamento nativo cobre
+// 48h e dispara com o app fechado, então sem cancelar o aparelho continuaria
+// alarmando remédio de quem faleceu.
+const cancelarNotificacoesMedicacaoCordova = () => {
+  const plugin = _cordovaNotifPlugin();
+  if (!plugin) return;
+  const ids = [];
+  for (let i = 9000; i < 9100; i++) ids.push(i);
+  try { plugin.cancel(ids); } catch {}
+};
+
 // Schedule Cordova local notifications for all medication times today + tomorrow
 // These fire even when the app is closed (Android alarm system)
 const agendarNotificacoesCordova = (user) => {
@@ -341,15 +353,17 @@ const agendarNotificacoesCordova = (user) => {
   if (!plugin) return;
   if (!user) return;
 
+  // O cancelamento dos lembretes antigos vem ANTES de qualquer saída
+  // antecipada. Quando o profissional apaga todas as medicações não há horário
+  // novo para agendar, mas os lembretes já na fila do Android precisam morrer:
+  // cancelar só depois do `return` abaixo deixava o aparelho alarmando
+  // medicação que o paciente não toma mais.
+  cancelarNotificacoesMedicacaoCordova();
+
   const horarios = extrairHorariosMedicacao(user.posologia_horario);
   if (!horarios.length) return;
 
   const nomes = String(user.nomes_medicacoes || '').split('|').map(v => v.trim()).filter(Boolean).join(', ');
-
-  // Cancel previous scheduled medication notifications (IDs 9000-9099 range)
-  const idsToCancel = [];
-  for (let i = 9000; i < 9100; i++) idsToCancel.push(i);
-  try { plugin.cancel(idsToCancel); } catch {}
 
   const notifications = [];
   const now = new Date();
@@ -581,23 +595,34 @@ const PatientLogin = ({onLogin, onBack}) => {
     if(!cpf){ setMsg('Digite o CPF.'); return; }
     setChecking(true); setMsg('Verificando...');
     const clean = cpf.replace(/\D/g,'');
+    // Cadastro arquivado por óbito não entra. A checagem fica aqui, num só
+    // lugar, porque tryLogin tem quatro caminhos que levam ao login — e vale
+    // também para a cópia local (offline), já que o aparelho pode estar com a
+    // família e o app dispara lembrete de medicação por conta própria.
+    const entrar = (perfil) => {
+      if (arquivamentoEncerraAcesso(perfil)) {
+        setMsg('Este cadastro foi arquivado e o acesso está encerrado. Procure a Unidade Básica de Saúde.');
+        return;
+      }
+      setTimeout(()=>onLogin(clean, perfil),300);
+    };
     const local = await db.perfil.where('cpf').equals(clean).first();
     if(local && navigator.onLine){
       try {
         const { data } = await supabase.from('perfis').select('*').eq('cpf', clean).maybeSingle();
         if(data){
           await db.perfil.put({ ...local, ...data, patient_id: data.patient_id || local.patient_id, synced: 1 });
-          setTimeout(()=>onLogin(clean, { ...local, ...data }),300);
-        } else { setTimeout(()=>onLogin(clean, local),300); }
-      } catch { setTimeout(()=>onLogin(clean, local),300); }
+          entrar({ ...local, ...data });
+        } else { entrar(local); }
+      } catch { entrar(local); }
     } else if(local){
-      setTimeout(()=>onLogin(clean, local),300);
+      entrar(local);
     } else if(navigator.onLine){
       try {
         const { data } = await supabase.from('perfis').select('*').eq('cpf', clean).maybeSingle();
         if(data){
           await db.perfil.add({ ...data, patient_id: data.patient_id, synced: 1 });
-          setTimeout(()=>onLogin(clean, data),300);
+          entrar(data);
         } else {
           // Not in perfis — check profissionais
           const { data: pro } = await supabase.from('profissionais').select('*').eq('cpf', clean).maybeSingle();
@@ -2812,7 +2837,7 @@ const App = () => {
 
   useEffect(() => {
     if (IS_PROFISSIONAL) { const raw = sessionStorage.getItem('profissional'); if (raw) { try { const prof = JSON.parse(raw); if (prof) { setUser(prof); setRoute('pro_dash'); return; } } catch {} } }
-    else { const pid = localStorage.getItem('currentProfileId'); if(pid) { db.perfil.where('patient_id').equals(pid).first().then(p => { if(p) { setUser(p); setRoute('menu'); syncManager(); } }); } }
+    else { const pid = localStorage.getItem('currentProfileId'); if(pid) { db.perfil.where('patient_id').equals(pid).first().then(p => { if(!p) return; if(arquivamentoEncerraAcesso(p)) { localStorage.removeItem('currentProfileId'); return; } setUser(p); setRoute('menu'); syncManager(); }); } }
   }, []);
 
   useEffect(() => { if (route === 'menu') pullAutomatico(); }, [route, pullAutomatico]);
@@ -2876,17 +2901,51 @@ const App = () => {
     return () => clearInterval(msgTimer);
   }, [user]);
 
+  // Aviso de cadastro arquivado (mudança de endereço e outros motivos).
+  // Mostra uma vez por sessão para não reaparecer a cada re-render, e o logout
+  // limpa o sessionStorage — então volta a aparecer no próximo login.
+  // O óbito não cai aqui: nesse caso o login nem acontece.
+  const [avisoArquivado, setAvisoArquivado] = useState('');
+
+  useEffect(() => {
+    if (!user || IS_PROFISSIONAL) return;
+    const texto = arquivamentoAvisoLogin(user);
+    if (!texto) return;
+    const chave = 'aviso_arquivado_' + (user.patient_id || user.cpf || '');
+    try {
+      if (sessionStorage.getItem(chave) === '1') return;
+      sessionStorage.setItem(chave, '1');
+    } catch {}
+    setAvisoArquivado(texto);
+  }, [user]);
+
   // Medication reminder state for in-app banner
   const [medAlertaBanner, setMedAlertaBanner] = useState(null);
 
   useEffect(() => {
     if (!user || IS_PROFISSIONAL) return;
 
+    // Arquivado por óbito: nenhum lembrete, e cancela o que já estava agendado
+    // no Android. Arquivado por mudança segue recebendo normalmente — a pessoa
+    // continua tomando a medicação, só não está mais na nossa área.
+    if (arquivamentoEncerraAcesso(user)) {
+      cancelarNotificacoesMedicacaoCordova();
+      return;
+    }
+
     // Check if patient has medication: either uso_medicacoes is set OR posologia_horario has times
     const hasMedByField = patientUsesMedication(user.uso_medicacoes);
     const hasMedByHorario = extrairHorariosMedicacao(user.posologia_horario).length > 0;
     const hasMedByNomes = String(user.nomes_medicacoes || '').trim().length > 0;
-    if (!hasMedByField && !hasMedByHorario && !hasMedByNomes) return;
+    // Nenhuma medicação cadastrada: não há o que agendar, mas o que já está na
+    // fila do Android precisa ser cancelado. É por AQUI que passa o caso de o
+    // profissional apagar todas as medicações do paciente — o efeito sai antes
+    // de chamar agendarNotificacoesCordova, então o cancelamento tem que
+    // acontecer neste ponto também.
+    if (!hasMedByField && !hasMedByHorario && !hasMedByNomes) {
+      cancelarNotificacoesMedicacaoCordova();
+      return;
+    }
 
     const patientId = user.patient_id || user.patient_id || user.cpf || 'anon';
 
@@ -2978,7 +3037,7 @@ const App = () => {
     return () => { clearInterval(timerId); document.removeEventListener('visibilitychange', onVisible); };
   }, [user]);
 
-  const loginPatient = async (cpf, profile) => { const p = profile || await db.perfil.where('cpf').equals(cpf).first(); if(p){ const patient_id = p.patient_id || p.patient_id || 'cpf-' + cpf; localStorage.setItem('currentProfileId', patient_id); setUser({ ...p, patient_id }); setRoute('menu'); } };
+  const loginPatient = async (cpf, profile) => { const p = profile || await db.perfil.where('cpf').equals(cpf).first(); if(p){ if(arquivamentoEncerraAcesso(p)) return; const patient_id = p.patient_id || p.patient_id || 'cpf-' + cpf; localStorage.setItem('currentProfileId', patient_id); setUser({ ...p, patient_id }); setRoute('menu'); } };
   const logout = () => { localStorage.clear(); sessionStorage.clear(); setUser(null); setRoute(IS_PROFISSIONAL ? 'pro_login' : 'login'); };
   const proLogin = (data) => { saveCachedProfessional(data); setUser(data); setRoute('pro_dash'); };
   
@@ -2998,6 +3057,18 @@ const App = () => {
               </div>
             </div>
             <button onClick={() => setMedAlertaBanner(null)} className="bg-white/20 rounded-full w-8 h-8 flex items-center justify-center font-bold text-lg">✕</button>
+          </div>
+        </div>
+      )}
+      {avisoArquivado && (
+        <div className="modal-bg" style={{zIndex: 10001, padding: '20px'}}>
+          <div className="bg-white rounded-2xl shadow-2xl" style={{maxWidth: '420px', width: '100%', padding: '28px 24px'}}>
+            <div className="text-center mb-4">
+              <div className="text-5xl mb-3">📍</div>
+              <h3 className="text-lg font-extrabold text-slate-800">Aviso sobre o seu cadastro</h3>
+            </div>
+            <p className="text-sm text-slate-600 mb-6" style={{lineHeight: 1.65}}>{avisoArquivado}</p>
+            <button className="btn-primary" onClick={() => setAvisoArquivado('')}>ENTENDI</button>
           </div>
         </div>
       )}

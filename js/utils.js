@@ -207,6 +207,240 @@ async function corrigirCpfUsuarioSus(opcoes) {
   }
 }
 
+// ================================================
+// ARQUIVAMENTO DE USUÁRIO DO SUS
+// ================================================
+// Arquivar tira a pessoa do monitoramento ativo da equipe sem apagar nada.
+// Registros, medicações e histórico continuam no banco — é a alternativa ao
+// "Excluir usuário", que apaga em cascata.
+//
+// Mora aqui porque utils.js é o único arquivo carregado pelas quatro telas
+// (index, usuarios, profissionais e monitoramento). As listas duplicadas
+// entre config.js e monitoramento.js já mostraram o custo de definir a mesma
+// regra em dois lugares.
+
+var ARQUIVAMENTO_MOTIVOS = [
+  {
+    codigo: 'obito',
+    label: 'Óbito',
+    detalheLabel: 'Data do óbito e observações',
+    // Óbito é o único motivo que encerra o acesso: sem login e sem lembrete
+    // de medicação. O aparelho pode estar com a família, e alarme de remédio
+    // de quem faleceu é o tipo de erro que não se desfaz.
+    encerraAcesso: true,
+    avisoLogin: ''
+  },
+  {
+    codigo: 'mudanca',
+    label: 'Mudança de endereço (fora da área)',
+    detalheLabel: 'Para onde mudou',
+    encerraAcesso: false,
+    avisoLogin: 'Seu cadastro foi modificado e por enquanto não atendemos a sua região. Mantenha seus dados atualizados junto as Unidades Básicas de Saúde.'
+  },
+  {
+    codigo: 'outro',
+    label: 'Outro motivo',
+    detalheLabel: 'Descreva o motivo',
+    encerraAcesso: false,
+    // Texto genérico de propósito: o aviso de "mudança" afirma que não
+    // atendemos a região, o que seria falso aqui.
+    avisoLogin: 'Seu cadastro está em revisão pela equipe de saúde. Mantenha seus dados atualizados junto as Unidades Básicas de Saúde.'
+  }
+];
+
+function arquivamentoMotivoInfo(codigo) {
+  var c = String(codigo == null ? '' : codigo).trim().toLowerCase();
+  for (var i = 0; i < ARQUIVAMENTO_MOTIVOS.length; i++) {
+    if (ARQUIVAMENTO_MOTIVOS[i].codigo === c) return ARQUIVAMENTO_MOTIVOS[i];
+  }
+  return null;
+}
+
+// Arquivado é só quem tem data. Motivo sem data não arquiva ninguém: evita
+// que um motivo gravado por engano tire a pessoa do monitoramento.
+function perfilArquivado(perfil) {
+  return !!(perfil && perfil.arquivado_em);
+}
+
+function arquivamentoLabel(perfilOuCodigo) {
+  var codigo = (perfilOuCodigo && typeof perfilOuCodigo === 'object')
+    ? perfilOuCodigo.arquivado_motivo
+    : perfilOuCodigo;
+  var info = arquivamentoMotivoInfo(codigo);
+  return info ? info.label : 'Motivo não informado';
+}
+
+// Motivo desconhecido mantém o acesso de propósito: na dúvida, erra para o
+// lado de deixar a pessoa entrar no app.
+function arquivamentoEncerraAcesso(perfil) {
+  if (!perfilArquivado(perfil)) return false;
+  var info = arquivamentoMotivoInfo(perfil.arquivado_motivo);
+  return !!(info && info.encerraAcesso);
+}
+
+// Texto que o usuário vê ao entrar. Vazio = não mostra aviso nenhum.
+function arquivamentoAvisoLogin(perfil) {
+  if (!perfilArquivado(perfil)) return '';
+  var info = arquivamentoMotivoInfo(perfil.arquivado_motivo);
+  if (!info || info.encerraAcesso) return '';
+  return info.avisoLogin || '';
+}
+
+function arquivamentoResumo(perfil) {
+  if (!perfilArquivado(perfil)) return '';
+  var partes = [arquivamentoLabel(perfil)];
+  try {
+    partes.push('em ' + new Date(perfil.arquivado_em).toLocaleDateString('pt-BR'));
+  } catch (e) {}
+  if (perfil.arquivado_por_nome) partes.push('por ' + perfil.arquivado_por_nome);
+  return partes.join(' • ');
+}
+
+// Auditoria do arquivamento. Não bloqueia a ação se falhar, mas DEVOLVE se
+// gravou: um teste de ponta a ponta mostrou que a tabela estava com RLS ligada
+// sem policy, e o insert falhava calado há muito tempo porque o resultado era
+// descartado. Quem chama agora avisa o profissional quando a trilha falha.
+async function registrarAuditoriaArquivamento(acao, patientId, antes, depois, pro) {
+  try {
+    var res = await supabase.from('gestao_auditoria').insert({
+      admin_profissional_id: (pro && pro.id) || null,
+      admin_cpf: cpfSomenteDigitos(pro && pro.cpf) || null,
+      admin_nome: (pro && (pro.nome || pro.enfermeira)) || null,
+      acao: acao,
+      alvo_tipo: 'usuario',
+      alvo_id: patientId,
+      alvo_cpf: (antes && antes.cpf) || null,
+      alvo_nome: (antes && antes.nome) || null,
+      antes: antes ? {
+        arquivado_em: antes.arquivado_em || null,
+        arquivado_motivo: antes.arquivado_motivo || null,
+        arquivado_detalhe: antes.arquivado_detalhe || null
+      } : null,
+      depois: depois || null
+    });
+    if (res && res.error) {
+      console.warn('Auditoria do arquivamento falhou:', res.error);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.warn('Auditoria do arquivamento falhou:', e);
+    return false;
+  }
+}
+
+// Espelha no banco local quando a tela tem Dexie carregado (usuarios e
+// profissionais). O monitoramento não carrega o Dexie, então o guard não é
+// decorativo.
+async function espelharArquivamentoLocal(patientId, dados) {
+  try {
+    if (typeof db === 'undefined' || !db || !db.perfil) return;
+    var local = await db.perfil.where('patient_id').equals(patientId).first();
+    if (local && local.id) await db.perfil.update(local.id, dados);
+  } catch (e) {}
+}
+
+// Arquiva. Exige conexão, como a correção de CPF: é ação rara e de efeito
+// amplo, não vale fila local na primeira versão.
+// Retorna { ok: true, perfil, encerraAcesso } ou { ok: false, erro }.
+async function arquivarUsuarioSus(opcoes) {
+  var o = opcoes || {};
+  var patientId = String(o.patient_id || '').trim();
+  var motivo = String(o.motivo || '').trim().toLowerCase();
+  var detalhe = String(o.detalhe == null ? '' : o.detalhe).trim();
+  var pro = o.profissional || {};
+
+  if (!patientId) return { ok: false, erro: 'Usuário sem identificador interno; não é possível arquivar.' };
+  if (!arquivamentoMotivoInfo(motivo)) return { ok: false, erro: 'Escolha o motivo do arquivamento.' };
+  if (!navigator.onLine || typeof supabase === 'undefined' || !supabase) {
+    return { ok: false, erro: 'É preciso estar conectado à internet para arquivar um cadastro.' };
+  }
+
+  var agora = new Date().toISOString();
+  var dados = {
+    arquivado_em: agora,
+    arquivado_motivo: motivo,
+    arquivado_detalhe: detalhe || null,
+    arquivado_por_cpf: cpfSomenteDigitos(pro.cpf) || null,
+    arquivado_por_nome: pro.nome || pro.enfermeira || null,
+    updated_at: agora
+  };
+
+  try {
+    var antes = await supabase.from('perfis')
+      .select('patient_id,nome,cpf,arquivado_em,arquivado_motivo,arquivado_detalhe')
+      .eq('patient_id', patientId)
+      .maybeSingle();
+    if (antes.error) throw antes.error;
+    if (!antes.data) return { ok: false, erro: 'Usuário não encontrado.' };
+    if (antes.data.arquivado_em) {
+      return { ok: false, erro: 'Este cadastro já está arquivado como "' + arquivamentoLabel(antes.data.arquivado_motivo) + '".' };
+    }
+
+    var upd = await supabase.from('perfis')
+      .update(dados)
+      .eq('patient_id', patientId)
+      .select('patient_id,nome,arquivado_em,arquivado_motivo,arquivado_detalhe,arquivado_por_nome')
+      .maybeSingle();
+    if (upd.error) throw upd.error;
+    if (!upd.data) return { ok: false, erro: 'Não foi possível arquivar o cadastro.' };
+
+    var auditoriaOk = await registrarAuditoriaArquivamento('arquivar', patientId, antes.data, dados, pro);
+    await espelharArquivamentoLocal(patientId, dados);
+
+    return { ok: true, perfil: upd.data, encerraAcesso: arquivamentoEncerraAcesso(upd.data), auditoria: auditoriaOk };
+  } catch (e) {
+    return { ok: false, erro: (e && e.message) || 'Falha ao arquivar o cadastro.' };
+  }
+}
+
+// Reativa o cadastro: volta ao monitoramento e limpa o motivo.
+async function desarquivarUsuarioSus(opcoes) {
+  var o = opcoes || {};
+  var patientId = String(o.patient_id || '').trim();
+  var pro = o.profissional || {};
+
+  if (!patientId) return { ok: false, erro: 'Usuário sem identificador interno; não é possível reativar.' };
+  if (!navigator.onLine || typeof supabase === 'undefined' || !supabase) {
+    return { ok: false, erro: 'É preciso estar conectado à internet para reativar um cadastro.' };
+  }
+
+  var agora = new Date().toISOString();
+  var dados = {
+    arquivado_em: null,
+    arquivado_motivo: null,
+    arquivado_detalhe: null,
+    arquivado_por_cpf: null,
+    arquivado_por_nome: null,
+    updated_at: agora
+  };
+
+  try {
+    var antes = await supabase.from('perfis')
+      .select('patient_id,nome,cpf,arquivado_em,arquivado_motivo,arquivado_detalhe')
+      .eq('patient_id', patientId)
+      .maybeSingle();
+    if (antes.error) throw antes.error;
+    if (!antes.data) return { ok: false, erro: 'Usuário não encontrado.' };
+    if (!antes.data.arquivado_em) return { ok: false, erro: 'Este cadastro já está ativo.' };
+
+    var upd = await supabase.from('perfis')
+      .update(dados)
+      .eq('patient_id', patientId)
+      .select('patient_id,nome,arquivado_em')
+      .maybeSingle();
+    if (upd.error) throw upd.error;
+    if (!upd.data) return { ok: false, erro: 'Não foi possível reativar o cadastro.' };
+
+    var auditoriaOk = await registrarAuditoriaArquivamento('desarquivar', patientId, antes.data, dados, pro);
+    await espelharArquivamentoLocal(patientId, dados);
+
+    return { ok: true, perfil: upd.data, auditoria: auditoriaOk };
+  } catch (e) {
+    return { ok: false, erro: (e && e.message) || 'Falha ao reativar o cadastro.' };
+  }
+}
+
 // Sincronização com Supabase
 async function syncManager() {
   if (!navigator.onLine || !supabase) return;

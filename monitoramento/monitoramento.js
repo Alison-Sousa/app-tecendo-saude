@@ -273,8 +273,8 @@ let _registrosIndex = new Map(); // patient_id -> registros[]
 let _carregandoDados = false;
 
 // Colunas para carregamento rápido da lista (sem campos pesados)
-const PERFIS_COLS_LIST = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,acs_responsavel,equipe_ubs,gestante,gestacao_semanas,tem_filhos,qtd_filhos,filhos_json,hipertensao,diabetes,condicoes,peso_inicial,altura,meta_peso,meta_pa_max,meta_glicemia,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,meta_glicemia_max,meta_glicemia_min,created_by_nome,created_by_cpf,created_by_ubs,created_at,updated_at,monitoramento_campos';
-const PERFIS_COLS_FULL = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,genero,raca,endereco,telefone,escolaridade,profissao,mora_sozinho,mora_companheiro,tem_filhos,qtd_filhos,filhos_json,acs_responsavel,equipe_ubs,hipertensao,tempo_diag_has,diabetes,tempo_diag_dm,gestante,infeccao_urinaria_gestacao,dependencias,tempo_dependencia,condicoes,altura,peso_inicial,peso_atual,peso_primeira_consulta,imc_pre_gestacional,imc_atual,dum,gestacao_semanas,previsao_parto,faz_pre_natal,inicio_pre_natal,data_ultima_consulta_pre_natal,data_parto,peso_bebe,altura_bebe,amamentando,local_nascimento,vacinas_maternidade,teste_pezinho,data_teste_pezinho,consulta_puerperal,data_consulta_puerperal,enxerga_bem,consulta_oftalmo,tempo_consulta_oftalmo,dificuldade_mastigar_falar_engolir,uso_medicacoes,nomes_medicacoes,posologia_dosagem,posologia_horario,data_ultima_prescricao,data_ultima_dispensacao,atividade_fisica,freq_atividade,tipo_atividade,meta_peso,meta_glicemia,meta_pa_min,meta_pa_max,created_by_nome,created_by_ubs,created_by_cpf,created_at,updated_at,meta_glicemia_max,meta_glicemia_min,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,monitoramento_campos';
+const PERFIS_COLS_LIST = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,acs_responsavel,equipe_ubs,gestante,gestacao_semanas,tem_filhos,qtd_filhos,filhos_json,hipertensao,diabetes,condicoes,peso_inicial,altura,meta_peso,meta_pa_max,meta_glicemia,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,meta_glicemia_max,meta_glicemia_min,created_by_nome,created_by_cpf,created_by_ubs,created_at,updated_at,monitoramento_campos,arquivado_em,arquivado_motivo,arquivado_detalhe,arquivado_por_nome';
+const PERFIS_COLS_FULL = 'patient_id,nome,cpf,nascimento,regiao,foto_url,ubs_referencia,genero,raca,endereco,telefone,escolaridade,profissao,mora_sozinho,mora_companheiro,tem_filhos,qtd_filhos,filhos_json,acs_responsavel,equipe_ubs,hipertensao,tempo_diag_has,diabetes,tempo_diag_dm,gestante,infeccao_urinaria_gestacao,dependencias,tempo_dependencia,condicoes,altura,peso_inicial,peso_atual,peso_primeira_consulta,imc_pre_gestacional,imc_atual,dum,gestacao_semanas,previsao_parto,faz_pre_natal,inicio_pre_natal,data_ultima_consulta_pre_natal,data_parto,peso_bebe,altura_bebe,amamentando,local_nascimento,vacinas_maternidade,teste_pezinho,data_teste_pezinho,consulta_puerperal,data_consulta_puerperal,enxerga_bem,consulta_oftalmo,tempo_consulta_oftalmo,dificuldade_mastigar_falar_engolir,uso_medicacoes,nomes_medicacoes,posologia_dosagem,posologia_horario,data_ultima_prescricao,data_ultima_dispensacao,atividade_fisica,freq_atividade,tipo_atividade,meta_peso,meta_glicemia,meta_pa_min,meta_pa_max,created_by_nome,created_by_ubs,created_by_cpf,created_at,updated_at,meta_glicemia_max,meta_glicemia_min,meta_pa_sis_max,meta_pa_sis_min,meta_pa_dia_max,meta_pa_dia_min,monitoramento_campos,arquivado_em,arquivado_motivo,arquivado_detalhe,arquivado_por_cpf,arquivado_por_nome';
 const REGISTROS_COLS_LIGHT = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,glicemia_jejum,peso_kg,gestante,gestacao_semanas,atividade_fisica,status,tipo,created_at,updated_at';
 const REGISTROS_COLS_FULL = 'registro_id,patient_id,pa_sistolica,pa_diastolica,glicemia_mg,glicemia_jejum,peso_kg,gestante,gestacao_semanas,atividade_fisica,texto,resposta,resposta_data,replies_json,status,tipo,created_at,updated_at';
 // Cache de pacientes com dados completos já carregados
@@ -609,18 +609,22 @@ async function carregarDadosCompletosBg() {
       _registrosIndex.get(r.patient_id).push(r);
     }
 
-    // Notificações — resumo (não individual por paciente)
-    const totalNovas = registros.reduce((acc, reg) => acc + contarNovasMensagens(reg), 0);
+    // Notificações — resumo (não individual por paciente).
+    // Arquivado fica fora: a equipe não deve ser chamada para quem já saiu do
+    // monitoramento, e no caso de óbito o alerta é indefensável.
+    const arquivados = idsArquivados();
+    const registrosAtivos = registros.filter(reg => !arquivados.has(reg.patient_id));
+    const totalNovas = registrosAtivos.reduce((acc, reg) => acc + contarNovasMensagens(reg), 0);
     const pacientesComNovas = new Set();
-    registros.forEach(reg => { if (contarNovasMensagens(reg) > 0 && reg.patient_id) pacientesComNovas.add(reg.patient_id); });
-    const criticos = pacientes.filter(p => p.classificacao === 'critico').length;
+    registrosAtivos.forEach(reg => { if (contarNovasMensagens(reg) > 0 && reg.patient_id) pacientesComNovas.add(reg.patient_id); });
+    const criticos = pacientesAtivos().filter(p => p.classificacao === 'critico').length;
     const lastMsgCount = Number(localStorage.getItem('pro_last_msg_count') || 0);
     const lastCritCount = Number(localStorage.getItem('pro_last_crit_count') || 0);
     if (totalNovas > lastMsgCount) {
       const nPac = pacientesComNovas.size;
       // A notificação também separa medição de mensagem: antes anunciava
       // "novas mensagens" quando o usuário só havia aferido a pressão.
-      const n = contarNovidades(registros);
+      const n = contarNovidades(registrosAtivos);
       const partes = [];
       if (n.medicoes) partes.push(n.medicoes + ' novo(s) registro(s)');
       if (n.mensagens) partes.push(n.mensagens + ' nova(s) mensagem(ns)');
@@ -878,17 +882,37 @@ function avaliarPesoGestacional(paciente, ultimoReg) {
 }
 
 // ============================================
+// ARQUIVADOS — quem saiu do monitoramento ativo
+// ============================================
+// O arquivado continua carregado (o filtro "Arquivados" o mostra), mas não
+// entra em contagem, alerta nem notificação. Era exatamente isso que fazia um
+// paciente falecido seguir aparecendo como caso crítico para a equipe.
+function pacientesAtivos() {
+  return pacientes.filter(p => !perfilArquivado(p));
+}
+
+function idsArquivados() {
+  const ids = new Set();
+  pacientes.forEach(p => { if (perfilArquivado(p) && p.patient_id) ids.add(p.patient_id); });
+  return ids;
+}
+
+// ============================================
 // ATUALIZAR ESTATÍSTICAS
 // ============================================
 function atualizarEstatisticas() {
-  const criticos = pacientes.filter(p => p.classificacao === 'critico').length;
-  const atencao = pacientes.filter(p => p.classificacao === 'atencao').length;
-  const estaveis = pacientes.filter(p => p.classificacao === 'estavel').length;
+  const ativos = pacientesAtivos();
+  const criticos = ativos.filter(p => p.classificacao === 'critico').length;
+  const atencao = ativos.filter(p => p.classificacao === 'atencao').length;
+  const estaveis = ativos.filter(p => p.classificacao === 'estavel').length;
 
   document.getElementById('statCriticos').textContent = criticos;
   document.getElementById('statAtencao').textContent = atencao;
   document.getElementById('statEstaveis').textContent = estaveis;
-  document.getElementById('statTotal').textContent = pacientes.length;
+  document.getElementById('statTotal').textContent = ativos.length;
+
+  const elArquivados = document.getElementById('statArquivados');
+  if (elArquivados) elArquivados.textContent = pacientes.length - ativos.length;
 
   // Load satisfaction stats in background
   carregarSatisfacao();
@@ -940,7 +964,11 @@ function renderizarListaPacientes() {
   const container = document.getElementById('patientList');
   const busca = (document.getElementById('searchInput')?.value || '').toLowerCase();
 
-  let lista = pacientes;
+  // Arquivado só aparece no filtro "Arquivados". Em qualquer outra visão a
+  // lista é só dos ativos, para a equipe não trabalhar sobre quem já saiu.
+  let lista = filtroAtual === 'arquivados'
+    ? pacientes.filter(p => perfilArquivado(p))
+    : pacientesAtivos();
 
   // Filtrar por busca
   if (busca) {
@@ -990,10 +1018,13 @@ function renderizarListaPacientes() {
   }
 
   if (lista.length === 0) {
+    const vazio = filtroAtual === 'arquivados'
+      ? { icone: '🗄️', texto: 'Nenhum cadastro arquivado' }
+      : { icone: '🔍', texto: 'Nenhum usuário do SUS encontrado' };
     container.innerHTML = `
       <div class="empty-state">
-        <div class="empty-icon">🔍</div>
-        <p>Nenhum usuário do SUS encontrado</p>
+        <div class="empty-icon">${vazio.icone}</div>
+        <p>${vazio.texto}</p>
       </div>
     `;
     return;
@@ -1041,6 +1072,7 @@ function renderizarListaPacientes() {
     const isIdoso = idadeNum >= 60;
 
     const tagsExtras = [
+      perfilArquivado(p) ? `<span class="badge badge-neutral" title="${escapeHtml(arquivamentoResumo(p))}">🗄️ ${escapeHtml(arquivamentoLabel(p))}</span>` : '',
       isGest ? '<span class="badge badge-info">🤰 Gestante</span>' : '',
       temFilhos ? `<span class="badge badge-info">👶 ${qtdFilhos || ''} filho${qtdFilhos === 1 ? '' : 's'}</span>` : '',
       isIdoso ? '<span class="badge badge-info">👴 60+</span>' : ''
@@ -1140,7 +1172,7 @@ function setFilter(filter) {
 // Filtros pontuais ficam recolhidos no celular. Se um deles estiver ativo com o
 // painel fechado, o botão avisa — sem isso o profissional veria a lista
 // filtrada sem enxergar o filtro responsável por aquilo.
-const FILTROS_EXTRAS = ['ubs', 'gestante', 'filhos', 'idoso'];
+const FILTROS_EXTRAS = ['ubs', 'gestante', 'filhos', 'idoso', 'arquivados'];
 
 function atualizarBotaoMaisFiltros() {
   const btn = document.getElementById('btnMaisFiltros');
@@ -1291,7 +1323,26 @@ function renderizarResumo(container) {
     (v.glicemia != null && limitesPaciente.glicemia_min != null && v.glicemia < limitesPaciente.glicemia_min) ? 'warning' : '';
   const classPeso = metaPesoForaDaFaixa(v.peso, limitesPaciente.peso_meta) ? 'warning' : '';
 
-  let html = `
+  // Quando o cadastro está arquivado, o painel abre dizendo isso e o que vale
+  // para o celular do usuário — a diferença entre óbito e mudança não é óbvia
+  // só pelo rótulo.
+  const bannerArquivado = perfilArquivado(p) ? `
+    <div class="alert alert-warning mb-4">
+      <div class="alert-icon">🗄️</div>
+      <div class="alert-content">
+        <div class="alert-title">Cadastro arquivado — fora do monitoramento</div>
+        <div class="alert-text">
+          ${escapeHtml(arquivamentoResumo(p))}
+          ${p.arquivado_detalhe ? '<br>' + escapeHtml(p.arquivado_detalhe) : ''}
+          <br>${arquivamentoEncerraAcesso(p)
+            ? 'Acesso ao app encerrado: sem login e sem lembrete de medicação.'
+            : 'O usuário continua entrando no app e recebendo lembretes de medicação, com aviso na tela.'}
+        </div>
+      </div>
+    </div>
+  ` : '';
+
+  let html = bannerArquivado + `
     <div class="vital-grid mb-4">
       <div class="vital-card ${classPA}">
         <div class="vital-label">Pressão Arterial</div>
@@ -1404,6 +1455,11 @@ function renderizarResumo(container) {
       <button class="btn btn-primary btn-block" onclick="abrirFichaCadastral()">📋 Ficha Cadastral</button>
       <button class="btn btn-secondary btn-block" onclick="abrirModalMensagem()">💬 Enviar Mensagem</button>
     </div>
+    <div class="mt-4">
+      ${perfilArquivado(p)
+        ? `<button class="btn btn-secondary btn-block" onclick="reativarCadastroSelecionado()">♻️ Reativar cadastro</button>`
+        : `<button class="btn btn-ghost btn-block" style="border:1px solid #fecaca;color:#991b1b;" onclick="abrirArquivamentoModal()">🗄️ Arquivar cadastro</button>`}
+    </div>
   `;
 
   container.innerHTML = html;
@@ -1412,6 +1468,160 @@ function renderizarResumo(container) {
 function fecharFichaCadastral() {
   const modal = document.getElementById('fichaModal');
   if (modal) modal.style.display = 'none';
+}
+
+// ============================================
+// ARQUIVAR / REATIVAR CADASTRO
+// ============================================
+// Qualquer profissional com acesso ao paciente arquiva e reativa: as duas
+// ações são reversíveis e ficam registradas em gestao_auditoria. O que segue
+// restrito a coordenador e telessaúde é a exclusão definitiva, que apaga em
+// cascata e fica em "Gerenciar Usuários".
+
+function abrirArquivamentoModal() {
+  if (!pacienteSelecionado) return alert('Selecione um usuário do SUS primeiro.');
+  if (perfilArquivado(pacienteSelecionado)) return alert('Este cadastro já está arquivado.');
+
+  const modal = document.getElementById('arquivarModal');
+  if (!modal) return;
+
+  const nomeEl = document.getElementById('arquivarNome');
+  if (nomeEl) nomeEl.textContent = pacienteSelecionado.nome || 'Usuário do SUS';
+
+  const select = document.getElementById('arquivarMotivo');
+  if (select) {
+    select.innerHTML = '<option value="">Escolha o motivo...</option>'
+      + ARQUIVAMENTO_MOTIVOS.map(m => `<option value="${escapeHtml(m.codigo)}">${escapeHtml(m.label)}</option>`).join('');
+    select.value = '';
+  }
+  const detalhe = document.getElementById('arquivarDetalhe');
+  if (detalhe) detalhe.value = '';
+  atualizarAvisoArquivamento();
+
+  modal.style.display = 'flex';
+}
+
+function fecharArquivamentoModal() {
+  const modal = document.getElementById('arquivarModal');
+  if (modal) modal.style.display = 'none';
+}
+
+// Troca o rótulo do detalhe e explica a consequência do motivo escolhido
+// ANTES de confirmar: óbito e mudança fazem coisas diferentes no celular do
+// usuário, e quem arquiva precisa saber qual está escolhendo.
+function atualizarAvisoArquivamento() {
+  const codigo = document.getElementById('arquivarMotivo')?.value || '';
+  const info = arquivamentoMotivoInfo(codigo);
+  const label = document.getElementById('arquivarDetalheLabel');
+  const detalhe = document.getElementById('arquivarDetalhe');
+  const aviso = document.getElementById('arquivarAviso');
+
+  if (label) label.textContent = info ? info.detalheLabel : 'Observações';
+  if (detalhe) detalhe.placeholder = info ? info.detalheLabel : '';
+
+  if (!aviso) return;
+  if (!info) {
+    aviso.style.display = 'none';
+    aviso.innerHTML = '';
+    return;
+  }
+  aviso.style.display = 'block';
+  const comum = 'O cadastro sai da lista, dos cartões e dos alertas da equipe. Nada é apagado: registros, medicações e histórico continuam no banco. ';
+  if (info.encerraAcesso) {
+    aviso.className = 'alert alert-danger';
+    aviso.innerHTML = '<div class="alert-content"><div class="alert-text">' + comum
+      + '<b>O acesso ao app é encerrado:</b> o login deixa de funcionar e os lembretes de medicação param.'
+      + '</div></div>';
+  } else {
+    aviso.className = 'alert alert-warning';
+    aviso.innerHTML = '<div class="alert-content"><div class="alert-text">' + comum
+      + 'O usuário <b>continua entrando no app e recebendo os lembretes de medicação</b>, e passa a ver um aviso para manter os dados atualizados na UBS.'
+      + '</div></div>';
+  }
+}
+
+async function confirmarArquivamento() {
+  const p = pacienteSelecionado;
+  if (!p || !p.patient_id) return;
+
+  const motivo = document.getElementById('arquivarMotivo')?.value || '';
+  const detalhe = document.getElementById('arquivarDetalhe')?.value || '';
+  const info = arquivamentoMotivoInfo(motivo);
+  if (!info) return alert('Escolha o motivo do arquivamento.');
+
+  const confirmou = confirm(
+    'Arquivar o cadastro de ' + (p.nome || 'usuário do SUS') + '?\n\n' +
+    'Motivo: ' + info.label + '\n\n' +
+    'O cadastro sai do monitoramento da equipe. Nada é apagado:\n' +
+    'registros, medicações e histórico continuam no banco.\n\n' +
+    (info.encerraAcesso
+      ? 'O acesso ao app será ENCERRADO: sem login e sem lembrete de medicação.'
+      : 'O usuário continuará entrando no app e recebendo lembretes de medicação, com aviso na tela.')
+  );
+  if (!confirmou) return;
+
+  const btn = document.getElementById('btnConfirmarArquivamento');
+  if (btn) { btn.disabled = true; btn.textContent = 'Arquivando...'; }
+
+  const r = await arquivarUsuarioSus({
+    patient_id: p.patient_id,
+    motivo: motivo,
+    detalhe: detalhe,
+    profissional: profissionalAtual || {}
+  });
+
+  if (btn) { btn.disabled = false; btn.textContent = 'Arquivar cadastro'; }
+  if (!r.ok) { alert('Não foi possível arquivar.\n\n' + r.erro); return; }
+
+  aplicarArquivamentoNaMemoria(p.patient_id, r.perfil);
+  fecharArquivamentoModal();
+  atualizarEstatisticas();
+  renderizarListaPacientes();
+  showTab('resumo');
+  alert('Cadastro arquivado como "' + info.label + '".'
+    + (r.auditoria === false ? '\n\nAtenção: o registro de auditoria não foi gravado. Avise o suporte técnico.' : ''));
+}
+
+async function reativarCadastroSelecionado() {
+  const p = pacienteSelecionado;
+  if (!p || !p.patient_id) return;
+  if (!perfilArquivado(p)) return alert('Este cadastro já está ativo.');
+
+  const confirmou = confirm(
+    'Reativar o cadastro de ' + (p.nome || 'usuário do SUS') + '?\n\n' +
+    'Ele volta para a lista, para os cartões e para os alertas da equipe.' +
+    (arquivamentoEncerraAcesso(p) ? '\nO acesso ao app volta a funcionar.' : '')
+  );
+  if (!confirmou) return;
+
+  const r = await desarquivarUsuarioSus({
+    patient_id: p.patient_id,
+    profissional: profissionalAtual || {}
+  });
+  if (!r.ok) { alert('Não foi possível reativar.\n\n' + r.erro); return; }
+
+  aplicarArquivamentoNaMemoria(p.patient_id, null);
+  atualizarEstatisticas();
+  renderizarListaPacientes();
+  showTab('resumo');
+  alert('Cadastro reativado.'
+    + (r.auditoria === false ? '\n\nAtenção: o registro de auditoria não foi gravado. Avise o suporte técnico.' : ''));
+}
+
+// Reflete o novo estado nos objetos em memória para a tela não precisar de
+// recarga: o resto do dashboard lê de `pacientes` e `pacienteSelecionado`.
+function aplicarArquivamentoNaMemoria(patientId, dados) {
+  const campos = {
+    arquivado_em: (dados && dados.arquivado_em) || null,
+    arquivado_motivo: (dados && dados.arquivado_motivo) || null,
+    arquivado_detalhe: (dados && dados.arquivado_detalhe) || null,
+    arquivado_por_nome: (dados && dados.arquivado_por_nome) || null
+  };
+  if (pacienteSelecionado && pacienteSelecionado.patient_id === patientId) {
+    Object.assign(pacienteSelecionado, campos);
+  }
+  const idx = pacientes.findIndex(x => x.patient_id === patientId);
+  if (idx !== -1) Object.assign(pacientes[idx], campos);
 }
 
 function ativarEdicaoFicha() {
@@ -3918,7 +4128,8 @@ function baixarPlanilhaRegistros() {
   const linhas = [[
     'Data do registro', 'Data de cadastro', 'Município', 'UBS', 'Equipe', 'ACS/Respondente',
     'Nome', 'CPF', 'Patient ID', 'Tipo', 'Status', 'PA sistólica', 'PA diastólica',
-    'Glicemia', 'Peso kg', 'Gestante', 'Semanas gestação', 'Atividade física', 'Texto/Resumo'
+    'Glicemia', 'Peso kg', 'Gestante', 'Semanas gestação', 'Atividade física', 'Texto/Resumo',
+    'Arquivado', 'Motivo do arquivamento', 'Data do arquivamento'
   ]];
 
   registros
@@ -3945,7 +4156,10 @@ function baixarPlanilhaRegistros() {
         r.gestante ?? p.gestante ?? '',
         r.gestacao_semanas ?? p.gestacao_semanas ?? '',
         r.atividade_fisica || '',
-        r.texto || montarTextoPadrao(r) || ''
+        r.texto || montarTextoPadrao(r) || '',
+        perfilArquivado(p) ? 'Sim' : 'Não',
+        perfilArquivado(p) ? arquivamentoLabel(p) : '',
+        perfilArquivado(p) ? formatarData(p.arquivado_em) : ''
       ]);
     });
 

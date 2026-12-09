@@ -105,6 +105,7 @@
     const [form, setForm] = useState({});
     const [erroGestao, setErroGestao] = useState('');
     const [corrigindoCpf, setCorrigindoCpf] = useState(false);
+    const [reativando, setReativando] = useState(false);
 
     const adminCpf = onlyDigits(profissional?.cpf);
     const adminNome = profissional?.nome || profissional?.enfermeira || profissional?.name || '';
@@ -128,7 +129,7 @@
         const municipioGestao = String(profissional?.municipio || '').trim();
         let usuariosQuery = supabase
           .from('perfis')
-          .select('patient_id,nome,cpf,nascimento,regiao,foto_url,telefone,ubs_referencia,acs_responsavel,equipe_ubs,genero,raca,hipertensao,diabetes,gestante,created_at,updated_at')
+          .select('patient_id,nome,cpf,nascimento,regiao,foto_url,telefone,ubs_referencia,acs_responsavel,equipe_ubs,genero,raca,hipertensao,diabetes,gestante,created_at,updated_at,arquivado_em,arquivado_motivo,arquivado_detalhe,arquivado_por_nome')
           .order('nome', { ascending: true })
           .limit(2000);
         let profissionaisQuery = supabase
@@ -267,6 +268,38 @@
         alert('CPF corrigido.\n\nO usuário agora entra no app com ' + maskCpf(r.cpf) + '.');
       } finally {
         setCorrigindoCpf(false);
+      }
+    };
+
+    // O arquivamento em si é feito no Monitoramento, onde o profissional está
+    // com o paciente aberto. Aqui fica a reativação, porque é esta a tela de
+    // conserto de cadastro — e o coordenador costuma ser quem recebe o pedido.
+    const reativarUsuario = async () => {
+      if (!selecionado || selecionado.tipo !== 'usuario') return;
+      const alvo = selecionado.item;
+      if (!perfilArquivado(alvo)) return alert('Este cadastro já está ativo.');
+
+      const confirmou = window.confirm(
+        'Reativar o cadastro de ' + (alvo.nome || 'usuário do SUS') + '?\n\n' +
+        'Arquivado como: ' + arquivamentoLabel(alvo) + '\n\n' +
+        'Ele volta para a lista, para os cartões e para os alertas da equipe.' +
+        (arquivamentoEncerraAcesso(alvo) ? '\nO acesso ao app volta a funcionar.' : '')
+      );
+      if (!confirmou) return;
+
+      setReativando(true);
+      try {
+        const r = await desarquivarUsuarioSus({
+          patient_id: alvo.patient_id,
+          profissional: { id: profissional?.id, cpf: profissional?.cpf, nome: adminNome }
+        });
+        if (!r.ok) { alert('Não foi possível reativar.\n\n' + r.erro); return; }
+        const limpo = { arquivado_em: null, arquivado_motivo: null, arquivado_detalhe: null, arquivado_por_nome: null };
+        setUsuarios((lista) => lista.map((u) => u.patient_id === alvo.patient_id ? { ...u, ...limpo } : u));
+        setSelecionado((s) => s && s.tipo === 'usuario' ? { ...s, item: { ...s.item, ...limpo } } : s);
+        alert('Cadastro reativado.');
+      } finally {
+        setReativando(false);
       }
     };
 
@@ -451,6 +484,11 @@
                   {isUser ? (item.ubs_referencia || item.regiao || 'Sem UBS') : (item.ubs || item.municipio || 'Sem UBS')}
                 </div>
                 <div style={{fontSize:11,color:'#94a3b8',marginTop:3,fontWeight:700}}>Cadastro: {formatarDataGestao(item.created_at)}</div>
+                {isUser && perfilArquivado(item) && (
+                  <div style={{fontSize:11,color:'#92400e',background:'#fffbeb',border:'1px solid #fde68a',borderRadius:999,padding:'2px 8px',marginTop:4,display:'inline-block',fontWeight:800}}>
+                    🗄️ Arquivado — {arquivamentoLabel(item)}
+                  </div>
+                )}
               </div>
               {!isUser && <span style={{...tipoStyle(item.tipo),fontSize:10,fontWeight:900,borderRadius:999,padding:'5px 8px',textTransform:'uppercase'}}>{tipoLabel(item.tipo)}</span>}
             </button>
@@ -539,6 +577,20 @@
             <InfoLinha label="Diabetes" value={item.diabetes} />
             <InfoLinha label="Gestante" value={item.gestante} />
           </div>
+
+          {perfilArquivado(item) && (
+            <div className="card" style={{background:'#fffbeb',borderColor:'#fde68a'}}>
+              <div style={{fontSize:13,fontWeight:900,color:'#92400e',marginBottom:4}}>🗄️ Cadastro arquivado — fora do monitoramento</div>
+              <InfoLinha label="Motivo" value={arquivamentoResumo(item)} />
+              {item.arquivado_detalhe && <InfoLinha label="Detalhe" value={item.arquivado_detalhe} />}
+              <InfoLinha label="Acesso ao app" value={arquivamentoEncerraAcesso(item)
+                ? 'Encerrado: sem login e sem lembrete de medicação'
+                : 'Mantido, com aviso na tela ao entrar'} />
+              <button className="btn-primary" style={{marginTop:12}} onClick={reativarUsuario} disabled={reativando}>
+                {reativando ? 'Reativando...' : '♻️ Reativar cadastro'}
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
             <button className="btn-primary" onClick={salvarUsuario} disabled={saving}>{saving ? 'Salvando...' : 'Salvar usuário'}</button>
