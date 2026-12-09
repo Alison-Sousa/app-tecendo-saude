@@ -1624,6 +1624,136 @@ function aplicarArquivamentoNaMemoria(patientId, dados) {
   if (idx !== -1) Object.assign(pacientes[idx], campos);
 }
 
+// ============================================
+// MEDICACOES NA EDICAO DA FICHA
+// ============================================
+// Esta secao era texto read-only: o profissional via os remedios mas nao
+// tinha onde digitar, e o salvarEdicaoFicha tentava ler campos que nao
+// existiam no DOM, descartava as chaves em silencio e ainda dizia
+// "atualizada com sucesso". Resultado: nao havia caminho para alterar a
+// medicacao de um paciente ja cadastrado, e o lembrete no celular (que le
+// perfis.posologia_horario) continuava no horario antigo.
+
+// Mesmas opcoes do cadastro, para os dois caminhos gravarem igual.
+const HORARIOS_MEDICACAO = [
+  'Manhã', 'Tarde', 'Noite', 'Manhã e Tarde', 'Manhã e Noite', 'Tarde e Noite',
+  'Manhã, Tarde e Noite', 'Antes da refeição', 'Após a refeição', 'Horário específico'
+];
+
+let _medsEdicao = [];
+
+function horarioMedicacaoValido(valor) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(valor == null ? '' : valor).trim());
+}
+
+function mascaraHoraMedicacao(valor) {
+  const d = String(valor == null ? '' : valor).replace(/\D/g, '').slice(0, 4);
+  return d.length <= 2 ? d : d.slice(0, 2) + ':' + d.slice(2);
+}
+
+// Le as colunas separadas por "|" do perfil e monta a lista editavel.
+function carregarMedicacoesEdicao(p) {
+  const split = (v) => String(v == null ? '' : v).split('|').map(s => s.trim());
+  const nomes = split(p.nomes_medicacoes);
+  const dosagens = split(p.posologia_dosagem);
+  const horarios = split(p.posologia_horario);
+  const presc = split(p.data_ultima_prescricao);
+  const disp = split(p.data_ultima_dispensacao);
+  const total = Math.max(nomes.length, dosagens.length, horarios.length, presc.length, disp.length, 0);
+
+  _medsEdicao = [];
+  for (let i = 0; i < total; i++) {
+    if (!nomes[i] && !dosagens[i] && !horarios[i] && !presc[i] && !disp[i]) continue;
+    const h = horarios[i] || '';
+    // Horario de relogio gravado (08:00) reabre como "Horário específico".
+    const ehRelogio = horarioMedicacaoValido(h);
+    _medsEdicao.push({
+      nome: nomes[i] || '',
+      dosagem: dosagens[i] || '',
+      horario: ehRelogio ? 'Horário específico' : h,
+      horario_especifico: ehRelogio ? h : '',
+      data_prescricao: presc[i] || '',
+      data_dispensacao: disp[i] || ''
+    });
+  }
+}
+
+function atualizarMedicacaoEdicao(i, campo, valor) {
+  if (_medsEdicao[i]) _medsEdicao[i][campo] = valor;
+}
+
+function removerMedicacaoEdicao(i) {
+  _medsEdicao.splice(i, 1);
+  renderMedicacoesEdicao();
+}
+
+function adicionarMedicacaoEdicao() {
+  _medsEdicao.push({ nome: '', dosagem: '', horario: '', horario_especifico: '', data_prescricao: '', data_dispensacao: '' });
+  renderMedicacoesEdicao();
+}
+
+function alternarUsoMedicacoes() {
+  const usa = (document.getElementById('edit_uso_medicacoes')?.value || '') === 'Sim';
+  const wrap = document.getElementById('edit_meds_wrap');
+  if (wrap) wrap.style.display = usa ? 'block' : 'none';
+}
+
+function renderMedicacoesEdicao() {
+  const alvo = document.getElementById('edit_meds_lista');
+  if (!alvo) return;
+  if (!_medsEdicao.length) {
+    alvo.innerHTML = '<div class="text-xs text-muted" style="padding:8px 0;">Nenhuma medicação cadastrada.</div>';
+    return;
+  }
+  alvo.innerHTML = _medsEdicao.map((m, i) => {
+    // Valor fora da lista (dado antigo) vira opcao propria, para nao sumir.
+    const opcoes = HORARIOS_MEDICACAO.slice();
+    if (m.horario && opcoes.indexOf(m.horario) === -1) opcoes.unshift(m.horario);
+    return `
+      <div class="card" style="padding:12px;margin-bottom:8px;">
+        <div class="flex items-center justify-between" style="margin-bottom:6px;">
+          <span class="text-xs font-bold">Medicação ${i + 1}</span>
+          <button type="button" class="btn btn-ghost btn-sm" style="color:#991b1b;" onclick="removerMedicacaoEdicao(${i})">Remover</button>
+        </div>
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label class="text-xs text-muted">Nome</label>
+            <input class="input-box" value="${escapeHtml(m.nome)}" placeholder="Ex.: Losartana"
+                   oninput="atualizarMedicacaoEdicao(${i},'nome',this.value)">
+          </div>
+          <div>
+            <label class="text-xs text-muted">Dosagem</label>
+            <input class="input-box" value="${escapeHtml(m.dosagem)}" placeholder="Ex.: 50mg"
+                   oninput="atualizarMedicacaoEdicao(${i},'dosagem',this.value)">
+          </div>
+          <div>
+            <label class="text-xs text-muted">Quando toma</label>
+            <select class="input-box" onchange="atualizarMedicacaoEdicao(${i},'horario',this.value); renderMedicacoesEdicao();">
+              <option value="">Escolha...</option>
+              ${opcoes.map(o => `<option value="${escapeHtml(o)}" ${m.horario === o ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}
+            </select>
+          </div>
+          ${m.horario === 'Horário específico' ? `
+          <div>
+            <label class="text-xs text-muted">Horário (HH:MM)</label>
+            <input class="input-box" inputmode="numeric" maxlength="5" value="${escapeHtml(m.horario_especifico)}" placeholder="08:00"
+                   oninput="this.value=mascaraHoraMedicacao(this.value); atualizarMedicacaoEdicao(${i},'horario_especifico',this.value);">
+          </div>` : '<div></div>'}
+          <div>
+            <label class="text-xs text-muted">Última prescrição</label>
+            <input class="input-box" inputmode="numeric" maxlength="10" value="${escapeHtml(m.data_prescricao)}" placeholder="dd/mm/aaaa"
+                   oninput="this.value=mascaraData(this.value); atualizarMedicacaoEdicao(${i},'data_prescricao',this.value);">
+          </div>
+          <div>
+            <label class="text-xs text-muted">Última dispensação</label>
+            <input class="input-box" inputmode="numeric" maxlength="10" value="${escapeHtml(m.data_dispensacao)}" placeholder="dd/mm/aaaa"
+                   oninput="this.value=mascaraData(this.value); atualizarMedicacaoEdicao(${i},'data_dispensacao',this.value);">
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
 function ativarEdicaoFicha() {
   if (!pacienteSelecionado) return;
   const p = pacienteSelecionado;
@@ -1702,32 +1832,23 @@ function ativarEdicaoFicha() {
       ${selectCampo('edit_dificuldade_mastigar_falar_engolir', 'Dificuldade mastigar/falar/engolir', p.dificuldade_mastigar_falar_engolir, ['Sim','Não'])}
     </div>
     <div class="section-title">Medicações</div>
-    <div class="grid grid-2">
-      ${renderCampo('Faz uso de medicações?', p.uso_medicacoes)}
+    <div class="card" style="padding:12px;">
+      <label class="text-xs text-muted" for="edit_uso_medicacoes">Faz uso de medicações?</label>
+      <select id="edit_uso_medicacoes" class="input-box" style="margin-top:4px;" onchange="alternarUsoMedicacoes()">
+        <option value="">Escolha...</option>
+        <option value="Sim" ${String(p.uso_medicacoes || '').trim().toLowerCase() === 'sim' ? 'selected' : ''}>Sim</option>
+        <option value="Não" ${String(p.uso_medicacoes || '').trim().toLowerCase() === 'não' ? 'selected' : ''}>Não</option>
+      </select>
     </div>
-    ${(() => {
-      const split = value => String(value || '').split('|').map(v => v.trim());
-      const nomes = split(p.nomes_medicacoes);
-      const dosagens = split(p.posologia_dosagem);
-      const horarios = split(p.posologia_horario);
-      const prescricoes = split(p.data_ultima_prescricao);
-      const dispensacoes = split(p.data_ultima_dispensacao);
-      const total = Math.max(nomes.length, dosagens.length, horarios.length, prescricoes.length, dispensacoes.length, 0);
-      if (!total || String(p.uso_medicacoes || '').toLowerCase() === 'não') return '';
-      return `<div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
-        ${Array.from({ length: total }).map((_, i) => {
-          if (!nomes[i] && !dosagens[i] && !horarios[i] && !prescricoes[i] && !dispensacoes[i]) return '';
-          return `<div class="card" style="padding:10px;">
-            <div class="text-xs font-bold">Medicação ${i + 1}</div>
-            <div class="text-xs text-muted">Nome</div><div class="font-semibold">${formatarCampo(nomes[i])}</div>
-            <div class="text-xs text-muted">Dosagem</div><div class="font-semibold">${formatarCampo(dosagens[i])}</div>
-            <div class="text-xs text-muted">Horário</div><div class="font-semibold">${formatarCampo(horarios[i])}</div>
-            <div class="text-xs text-muted">Última prescrição</div><div class="font-semibold">${formatarCampo(prescricoes[i])}</div>
-            <div class="text-xs text-muted">Última dispensação</div><div class="font-semibold">${formatarCampo(dispensacoes[i])}</div>
-          </div>`;
-        }).join('')}
-      </div>`;
-    })()}
+    <div id="edit_meds_wrap">
+      <div id="edit_meds_lista"></div>
+      <button type="button" class="btn btn-secondary btn-block" style="margin-top:4px;" onclick="adicionarMedicacaoEdicao()">+ Adicionar medicação</button>
+      <div class="text-xs text-muted" style="margin-top:6px;line-height:1.5;">
+        O lembrete no celular do usuário só dispara em horário de relógio.
+        Use "Horário específico" (ex.: 08:00) para o alarme tocar; "Manhã",
+        "Tarde" e "Noite" ficam apenas como orientação na ficha.
+      </div>
+    </div>
     <div class="section-title">Atividade Física</div>
     <div class="grid grid-2">
       ${selectCampo('edit_atividade_fisica', 'Pratica atividade física?', p.atividade_fisica, ['Sim','Não'])}
@@ -1746,6 +1867,12 @@ function ativarEdicaoFicha() {
       <button class="btn btn-primary" id="btnSalvarEdicaoFicha" onclick="salvarEdicaoFicha()">💾 Salvar</button>
     </div>
   `;
+  // A lista de medicacoes e preenchida depois do innerHTML, porque o
+  // container so existe a partir daqui.
+  carregarMedicacoesEdicao(p);
+  renderMedicacoesEdicao();
+  alternarUsoMedicacoes();
+
   const btnEditar = document.getElementById('btnEditarFicha');
   if (btnEditar) btnEditar.style.display = 'none';
 }
@@ -1808,9 +1935,6 @@ async function salvarEdicaoFicha() {
     consulta_oftalmo: get('edit_consulta_oftalmo'),
     dificuldade_mastigar_falar_engolir: get('edit_dificuldade_mastigar_falar_engolir'),
     uso_medicacoes: get('edit_uso_medicacoes'),
-    nomes_medicacoes: get('edit_nomes_medicacoes'),
-    posologia_dosagem: get('edit_posologia_dosagem'),
-    posologia_horario: get('edit_posologia_horario'),
     atividade_fisica: get('edit_atividade_fisica'),
     freq_atividade: get('edit_freq_atividade'),
     tipo_atividade: get('edit_tipo_atividade'),
@@ -1819,8 +1943,40 @@ async function salvarEdicaoFicha() {
     meta_pa_min: getNum('edit_meta_pa_min'),
     meta_pa_max: getNum('edit_meta_pa_max'),
   };
-  // Remove keys where the DOM element was not found
-  Object.keys(campos).forEach(k => { if (campos[k] === undefined) delete campos[k]; });
+  // Medicacoes: montadas a partir da lista editavel, no mesmo formato
+  // separado por "|" que o cadastro usa, para as duas telas gravarem igual.
+  const usaMed = String(campos.uso_medicacoes || '').trim().toLowerCase() === 'sim';
+  let medsLimpos = [];
+  if (usaMed) {
+    const especificoInvalido = _medsEdicao.find(m => m.horario === 'Horário específico' && !horarioMedicacaoValido(m.horario_especifico));
+    if (especificoInvalido) return alert('Informe o horário específico no formato HH:MM (exemplo: 08:00).');
+
+    medsLimpos = _medsEdicao
+      .map(m => ({ ...m, horario: m.horario === 'Horário específico' ? String(m.horario_especifico || '').trim() : String(m.horario || '').trim() }))
+      .filter(m => m.nome || m.dosagem || m.horario);
+
+    if (medsLimpos.find(m => !m.nome)) return alert('Informe o nome de todas as medicações.');
+    if (medsLimpos.find(m => !m.horario)) return alert('Informe quando o usuário toma cada medicação.');
+  }
+  campos.nomes_medicacoes = medsLimpos.map(m => m.nome).join('|');
+  campos.posologia_dosagem = medsLimpos.map(m => m.dosagem || '').join('|');
+  campos.posologia_horario = medsLimpos.map(m => m.horario).join('|');
+  campos.data_ultima_prescricao = medsLimpos.map(m => m.data_prescricao || '').join('|');
+  campos.data_ultima_dispensacao = medsLimpos.map(m => m.data_dispensacao || '').join('|');
+
+  // Antes, toda chave cujo campo nao existisse no DOM era apagada em silencio
+  // e o salvamento ainda dizia "sucesso" — foi assim que a medicacao deixou de
+  // ser gravada por meses sem ninguem perceber. Agora isso vira erro visivel.
+  const ausentes = Object.keys(campos).filter(k => campos[k] === undefined);
+  if (ausentes.length) {
+    return alert('Não foi possível salvar: estes campos não foram encontrados na tela.\n\n• '
+      + ausentes.join('\n• ') + '\n\nNada foi alterado. Avise o suporte técnico.');
+  }
+
+  // Snapshot do estado anterior para a auditoria, antes de mexer em nada.
+  const antesAuditoria = {};
+  Object.keys(campos).forEach(k => { antesAuditoria[k] = p[k] === undefined ? null : p[k]; });
+
   campos.updated_at = new Date().toISOString();
   const btn = document.getElementById('btnSalvarEdicaoFicha');
   if (btn) { btn.disabled = true; btn.textContent = 'A guardar...'; }
@@ -1830,11 +1986,52 @@ async function salvarEdicaoFicha() {
       .update(campos)
       .eq('patient_id', p.patient_id);
     if (error) throw error;
+
+    // Regravar a tabela medicamentos, como o cadastro ja faz. Sem isto a
+    // ficha e a tabela ficariam divergentes.
+    const delMeds = await supabase.from('medicamentos').delete().eq('patient_id', p.patient_id);
+    if (delMeds.error) throw delMeds.error;
+    if (usaMed && medsLimpos.length) {
+      const paraDataISO = (valor) => {
+        const m = String(valor || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+      };
+      const linhas = medsLimpos.map(m => ({
+        medication_id: uuidv4(),
+        patient_id: p.patient_id,
+        nome_paciente: campos.nome || p.nome || null,
+        cpf_paciente: p.cpf || null,
+        nome_medicamento: m.nome || null,
+        dosagem: m.dosagem || null,
+        horarios: m.horario || null,
+        data_prescricao: paraDataISO(m.data_prescricao),
+        data_dispensacao: paraDataISO(m.data_dispensacao),
+        ativo: 'sim',
+        synced: 1
+      }));
+      const insMeds = await supabase.from('medicamentos').insert(linhas);
+      if (insMeds.error) throw insMeds.error;
+    }
+
+    const auditoriaOk = await registrarAuditoria({
+      acao: 'editar',
+      alvoTipo: 'usuario',
+      alvoId: p.patient_id,
+      alvoCpf: p.cpf,
+      alvoNome: p.nome,
+      antes: antesAuditoria,
+      depois: campos,
+      profissional: profissionalAtual || {}
+    });
     // Reflect changes in memory
     Object.assign(pacienteSelecionado, campos);
     const idx = pacientes.findIndex(x => x.patient_id === p.patient_id);
     if (idx !== -1) Object.assign(pacientes[idx], campos);
-    alert('✅ Ficha atualizada com sucesso!');
+    const resumoMed = usaMed
+      ? (medsLimpos.length + ' medicação(ões) gravada(s).')
+      : 'Sem medicações: a lista foi limpa.';
+    alert('✅ Ficha atualizada com sucesso!\n\n' + resumoMed
+      + (auditoriaOk === false ? '\n\nAtenção: o registro de auditoria não foi gravado. Avise o suporte técnico.' : ''));
     // Garante estado consistente com dados recém-salvos no banco.
     window.location.reload();
     return;

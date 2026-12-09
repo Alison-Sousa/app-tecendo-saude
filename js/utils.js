@@ -296,37 +296,55 @@ function arquivamentoResumo(perfil) {
   return partes.join(' • ');
 }
 
-// Auditoria do arquivamento. Não bloqueia a ação se falhar, mas DEVOLVE se
-// gravou: um teste de ponta a ponta mostrou que a tabela estava com RLS ligada
-// sem policy, e o insert falhava calado há muito tempo porque o resultado era
+// Auditoria genérica. Não bloqueia a ação se falhar, mas DEVOLVE se gravou:
+// um teste de ponta a ponta mostrou que a tabela estava com RLS ligada sem
+// policy, e o insert falhava calado há muito tempo porque o resultado era
 // descartado. Quem chama agora avisa o profissional quando a trilha falha.
-async function registrarAuditoriaArquivamento(acao, patientId, antes, depois, pro) {
+// Retorna true/false.
+async function registrarAuditoria(opcoes) {
+  var o = opcoes || {};
+  var pro = o.profissional || {};
   try {
     var res = await supabase.from('gestao_auditoria').insert({
-      admin_profissional_id: (pro && pro.id) || null,
-      admin_cpf: cpfSomenteDigitos(pro && pro.cpf) || null,
-      admin_nome: (pro && (pro.nome || pro.enfermeira)) || null,
-      acao: acao,
-      alvo_tipo: 'usuario',
-      alvo_id: patientId,
-      alvo_cpf: (antes && antes.cpf) || null,
-      alvo_nome: (antes && antes.nome) || null,
-      antes: antes ? {
-        arquivado_em: antes.arquivado_em || null,
-        arquivado_motivo: antes.arquivado_motivo || null,
-        arquivado_detalhe: antes.arquivado_detalhe || null
-      } : null,
-      depois: depois || null
+      admin_profissional_id: pro.id || null,
+      admin_cpf: cpfSomenteDigitos(pro.cpf) || null,
+      admin_nome: pro.nome || pro.enfermeira || null,
+      acao: o.acao,
+      alvo_tipo: o.alvoTipo || 'usuario',
+      alvo_id: o.alvoId ? String(o.alvoId) : null,
+      alvo_cpf: o.alvoCpf || null,
+      alvo_nome: o.alvoNome || null,
+      antes: o.antes || null,
+      depois: o.depois || null
     });
     if (res && res.error) {
-      console.warn('Auditoria do arquivamento falhou:', res.error);
+      console.warn('Auditoria (' + o.acao + ') falhou:', res.error);
       return false;
     }
     return true;
   } catch (e) {
-    console.warn('Auditoria do arquivamento falhou:', e);
+    console.warn('Auditoria (' + o.acao + ') falhou:', e);
     return false;
   }
+}
+
+// Auditoria do arquivamento: o "antes" guarda só o recorte de arquivamento,
+// que é o que a acao muda.
+async function registrarAuditoriaArquivamento(acao, patientId, antes, depois, pro) {
+  return registrarAuditoria({
+    acao: acao,
+    alvoTipo: 'usuario',
+    alvoId: patientId,
+    alvoCpf: (antes && antes.cpf) || null,
+    alvoNome: (antes && antes.nome) || null,
+    antes: antes ? {
+      arquivado_em: antes.arquivado_em || null,
+      arquivado_motivo: antes.arquivado_motivo || null,
+      arquivado_detalhe: antes.arquivado_detalhe || null
+    } : null,
+    depois: depois || null,
+    profissional: pro || {}
+  });
 }
 
 // Espelha no banco local quando a tela tem Dexie carregado (usuarios e
